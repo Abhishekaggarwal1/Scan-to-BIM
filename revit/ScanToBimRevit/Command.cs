@@ -84,6 +84,14 @@ namespace ScanToBimRevit
                     var columns = familyFactory.CreateColumns(model.Columns, levelMap);
                     var openings = familyFactory.CreateOpenings(model.Walls, wallMap, levelMap);
 
+                    // 5. Enclosed Rooms & Spaces
+                    var roomFactory = new RoomFactory(doc);
+                    var rooms = roomFactory.CreateRooms(model.Rooms, levelMap);
+
+                    // 6. DirectShape Fallback Elements
+                    var directShapeFactory = new DirectShapeFactory(doc);
+                    var directShapes = directShapeFactory.CreateDirectShapes(model.DirectShapes);
+
                     transaction.Commit();
 
                     TaskDialog.Show(
@@ -94,7 +102,9 @@ namespace ScanToBimRevit
                         $"• Walls: {wallMap.Count}\n" +
                         $"• Floors: {floors.Count}\n" +
                         $"• Columns: {columns.Count}\n" +
-                        $"• Hosted Openings (Doors/Windows): {openings.Count}"
+                        $"• Hosted Openings (Doors/Windows): {openings.Count}\n" +
+                        $"• Rooms & Spaces: {rooms.Count}\n" +
+                        $"• DirectShape Fallbacks: {directShapes.Count}"
                     );
 
                     return Result.Succeeded;

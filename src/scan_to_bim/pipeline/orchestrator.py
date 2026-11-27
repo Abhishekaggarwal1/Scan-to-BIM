@@ -16,6 +16,7 @@ from scan_to_bim.recognition.architectural.walls import extract_walls
 from scan_to_bim.recognition.architectural.openings import detect_openings
 from scan_to_bim.recognition.architectural.floors import extract_floors
 from scan_to_bim.recognition.architectural.ceilings import extract_ceilings
+from scan_to_bim.recognition.architectural.spaces import extract_rooms_from_walls
 from scan_to_bim.recognition.structural.columns import extract_columns
 from scan_to_bim.recognition.structural.beams import extract_beams
 from scan_to_bim.quality.reports import generate_quality_report, save_quality_report_json, QualityReport
@@ -76,13 +77,16 @@ def process_point_cloud(
     # 6. Ceilings
     ceilings = extract_ceilings(cleaned, levels)
 
-    # 7. Structural Columns
+    # 7. Rooms & Spaces (detected from enclosed wall centerlines)
+    rooms = extract_rooms_from_walls(walls, levels)
+
+    # 8. Structural Columns
     columns = extract_columns(cleaned, levels)
 
-    # 8. Structural Beams
+    # 9. Structural Beams
     beams = extract_beams(cleaned, levels)
 
-    # 9. Assembled Model
+    # 10. Assembled Model
     metadata = ScanMetadata(
         source_file=source_name,
         generated_at=datetime.now(timezone.utc).isoformat(),
@@ -99,11 +103,12 @@ def process_point_cloud(
         walls=walls,
         floors=floors,
         ceilings=ceilings,
+        rooms=rooms,
         columns=columns,
         beams=beams,
     )
 
-    # 10. Quality Assurance & Accuracy Verification
+    # 11. Quality Assurance & Accuracy Verification
     quality_report = generate_quality_report(model, cleaned)
 
     return model, quality_report
@@ -154,6 +159,7 @@ def main(argv=None):
     print(f"          - Walls reconstructed: {len(model.walls)}")
     print(f"          - Floors/Slabs:        {len(model.floors)}")
     print(f"          - Ceilings:            {len(model.ceilings)}")
+    print(f"          - Rooms & Spaces:      {len(model.rooms)}")
     print(f"          - Structural Columns:  {len(model.columns)}")
     print(f"          - Structural Beams:    {len(model.beams)}")
     total_openings = sum(len(w.openings) for w in model.walls)

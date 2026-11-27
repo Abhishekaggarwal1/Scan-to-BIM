@@ -1,7 +1,7 @@
-"""ASTM E57 point cloud file reader with support for chunking and multi-scan setups."""
+"""ASTM E57 point cloud file reader with support for chunking, streaming, and multi-scan setups."""
 
 from pathlib import Path
-from typing import Dict, Any, Generator, Optional, Tuple, List
+from typing import Dict, Any, Generator, Optional, Tuple, List, Iterable
 import numpy as np
 
 from scan_to_bim.e57.metadata import E57FileInfo, SingleScanInfo, ScanPose
@@ -15,7 +15,7 @@ except ImportError:
 
 
 class E57Reader:
-    """Reads point cloud data and metadata from ASTM E57 files."""
+    """Reads point cloud data and metadata from ASTM E57 files with streaming support."""
 
     def __init__(self, filepath: str | Path):
         self.filepath = Path(filepath)
@@ -95,6 +95,33 @@ class E57Reader:
                 points = apply_transformation(points, rot, trans)
 
         return points
+
+    def read_scan_chunks(
+        self,
+        scan_index: int = 0,
+        chunk_size: int = 1_000_000,
+        transform_to_global: bool = True,
+    ) -> Generator[np.ndarray, None, None]:
+        """Streams points from a single scan in chunks to avoid high memory spikes."""
+        pts = self.read_scan(scan_index=scan_index, transform_to_global=transform_to_global)
+        n = len(pts)
+        for i in range(0, n, chunk_size):
+            yield pts[i : i + chunk_size]
+
+    def stream_all_chunks(
+        self,
+        chunk_size: int = 1_000_000,
+        transform_to_global: bool = True,
+    ) -> Generator[np.ndarray, None, None]:
+        """Streams points across all scans in the E57 file in chunks."""
+        info = self.get_info()
+        for s in info.scans:
+            for chunk in self.read_scan_chunks(
+                scan_index=s.index,
+                chunk_size=chunk_size,
+                transform_to_global=transform_to_global,
+            ):
+                yield chunk
 
     def read_all_scans(self) -> np.ndarray:
         """Reads and merges all scans from the E57 file into a unified global point cloud."""

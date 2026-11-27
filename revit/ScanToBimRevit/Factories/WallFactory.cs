@@ -26,7 +26,7 @@ namespace ScanToBimRevit.Factories
                 .Cast<WallType>()
                 .ToList();
 
-            if (!wallTypes.Any())
+            if (wallTypes.Count == 0)
             {
                 throw new InvalidOperationException("No WallTypes found in the active Revit project.");
             }
@@ -35,6 +35,7 @@ namespace ScanToBimRevit.Factories
 
             foreach (var wDto in wallDtos)
             {
+                // Resolve Level
                 if (!levelMap.TryGetValue(wDto.BaseLevelId, out var baseLevel))
                 {
                     baseLevel = levelMap.Values.FirstOrDefault();
@@ -44,48 +45,74 @@ namespace ScanToBimRevit.Factories
                 var startPt = new XYZ(
                     wDto.Centerline.StartPoint[0] * MetersToFeet,
                     wDto.Centerline.StartPoint[1] * MetersToFeet,
-                    baseLevel.Elevation
+                    wDto.Centerline.StartPoint[2] * MetersToFeet
                 );
-
                 var endPt = new XYZ(
                     wDto.Centerline.EndPoint[0] * MetersToFeet,
                     wDto.Centerline.EndPoint[1] * MetersToFeet,
-                    baseLevel.Elevation
+                    wDto.Centerline.EndPoint[2] * MetersToFeet
                 );
 
-                if (startPt.DistanceTo(endPt) < (0.01 * MetersToFeet))
+                if (startPt.DistanceTo(endPt) < 0.1)
                 {
                     continue;
                 }
 
-                Line wallLine = Line.CreateBound(startPt, endPt);
-                double heightInFeet = wDto.UnconnectedHeight * MetersToFeet;
-                double thicknessInFeet = wDto.Thickness * MetersToFeet;
+                // Choose best-matching wall type based on measured thickness
+                var selectedWallType = defaultWallType;
+                var targetWidthFeet = wDto.Thickness * MetersToFeet;
+                var closestType = wallTypes
+                    .Where(wt => wt.Kind == WallKind.Basic && wt.Width > 0.01)
+                    .OrderBy(wt => Math.Abs(wt.Width - targetWidthFeet))
+                    .FirstOrDefault();
 
-                var selectedWallType = wallTypes
-                    .Where(wt => wt.Kind == WallKind.Basic)
-                    .OrderBy(wt => Math.Abs(wt.Width - thicknessInFeet))
-                    .FirstOrDefault() ?? defaultWallType;
+                if (closestType != null)
+                {
+                    selectedWallType = closestType;
+                }
 
-                Wall newWall = Wall.Create(
+                var heightFeet = wDto.UnconnectedHeight * MetersToFeet;
+
+                Curve wallCurve;
+                if (string.Equals(wDto.Centerline.GeometryType, "Arc", StringComparison.OrdinalIgnoreCase) &&
+                    wDto.Centerline.MidPoint != null && wDto.Centerline.MidPoint.Count >= 3)
+                {
+                    var midPt = new XYZ(
+                        wDto.Centerline.MidPoint[0] * MetersToFeet,
+                        wDto.Centerline.MidPoint[1] * MetersToFeet,
+                        wDto.Centerline.MidPoint[2] * MetersToFeet
+                    );
+                    wallCurve = Arc.Create(startPt, endPt, midPt);
+                }
+                else
+                {
+                    wallCurve = Line.CreateBound(startPt, endPt);
+                }
+
+                // Create Native Revit Wall
+                var wall = Wall.Create(
                     _doc,
-                    wallLine,
+                    wallCurve,
                     selectedWallType.Id,
                     baseLevel.Id,
-                    heightInFeet,
+                    heightFeet,
                     0.0,
                     false,
                     wDto.Structural
                 );
 
-                Parameter commentsParam = newWall.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+                // Attach metadata to comments parameter
+                var commentsParam = wall.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
                 if (commentsParam != null && !commentsParam.IsReadOnly)
                 {
-                    string provenanceInfo = $"Scan2BIM | Conf: {wDto.Provenance.Confidence:P0} | RMSE: {wDto.Provenance.PointToSurfaceDeviationRmse * 1000:F1}mm";
-                    commentsParam.Set(provenanceInfo);
+                    var prov = wDto.Provenance;
+                    commentsParam.Set(
+                        $"[Scan-to-BIM] ID: {wDto.Id} | MeasuredThick: {prov.ThicknessMeasured} | " +
+                        $"RMSE: {prov.PointToSurfaceDeviationRmse * 1000.0:F1}mm | Conf: {prov.Confidence:P0}"
+                    );
                 }
 
-                wallMap[wDto.Id] = newWall;
+                wallMap[wDto.Id] = wall;
             }
 
             return wallMap;

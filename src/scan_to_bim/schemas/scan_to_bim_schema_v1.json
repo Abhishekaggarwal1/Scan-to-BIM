@@ -1,0 +1,211 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ScanToBimModel",
+  "description": "Standard exchange format for reconstructed building elements from 3D point clouds to native Revit BIM",
+  "type": "object",
+  "required": ["version", "metadata", "levels", "walls", "columns", "beams", "floors", "ceilings"],
+  "properties": {
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "metadata": {
+      "type": "object",
+      "required": ["sourceFile", "generatedAt", "units"],
+      "properties": {
+        "sourceFile": { "type": "string" },
+        "generatedAt": { "type": "string" },
+        "units": { "type": "string", "enum": ["meters", "millimeters", "feet"] },
+        "coordinateSystem": {
+          "type": "object",
+          "properties": {
+            "origin": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+            "rotationMatrix": {
+              "type": "array",
+              "items": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+              "minItems": 3,
+              "maxItems": 3
+            }
+          }
+        },
+        "totalPointsOriginal": { "type": "integer" },
+        "totalPointsProcessed": { "type": "integer" }
+      }
+    },
+    "levels": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "elevation"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "elevation": { "type": "number" },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+        }
+      }
+    },
+    "walls": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "category", "baseLevelId", "unconnectedHeight", "thickness", "centerline", "structural"],
+        "properties": {
+          "id": { "type": "string" },
+          "category": { "type": "string", "enum": ["ArchitecturalWall", "StructuralWall"] },
+          "baseLevelId": { "type": "string" },
+          "topLevelId": { "type": ["string", "null"] },
+          "unconnectedHeight": { "type": "number", "exclusiveMinimum": 0 },
+          "thickness": { "type": "number", "exclusiveMinimum": 0 },
+          "centerline": {
+            "type": "object",
+            "required": ["startPoint", "endPoint"],
+            "properties": {
+              "geometryType": { "type": "string", "enum": ["Line", "Arc"] },
+              "startPoint": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+              "endPoint": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+              "midPoint": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+              "radius": { "type": "number" },
+              "center": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
+            }
+          },
+          "structural": { "type": "boolean" },
+          "provenance": {
+            "type": "object",
+            "properties": {
+              "thicknessMeasured": { "type": "boolean" },
+              "samplePointsCount": { "type": "integer" },
+              "pointToSurfaceDeviationRmse": { "type": "number" },
+              "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+            }
+          },
+          "openings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "category", "offsetFromStart", "sillHeight", "width", "height"],
+              "properties": {
+                "id": { "type": "string" },
+                "category": { "type": "string", "enum": ["Door", "Window", "Opening"] },
+                "offsetFromStart": { "type": "number" },
+                "sillHeight": { "type": "number" },
+                "width": { "type": "number", "exclusiveMinimum": 0 },
+                "height": { "type": "number", "exclusiveMinimum": 0 },
+                "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "columns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "baseLevelId", "height", "profile", "dimensions", "location"],
+        "properties": {
+          "id": { "type": "string" },
+          "baseLevelId": { "type": "string" },
+          "topLevelId": { "type": ["string", "null"] },
+          "height": { "type": "number", "exclusiveMinimum": 0 },
+          "profile": { "type": "string", "enum": ["Rectangular", "Circular"] },
+          "dimensions": { "type": "array", "items": { "type": "number" } },
+          "location": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+          "rotationZ": { "type": "number" },
+          "confidence": { "type": "number" }
+        }
+      }
+    },
+    "beams": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "levelId", "startPoint", "endPoint"],
+        "properties": {
+          "id": { "type": "string" },
+          "levelId": { "type": "string" },
+          "startPoint": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+          "endPoint": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+          "profile": { "type": "string" },
+          "dimensions": { "type": "array", "items": { "type": "number" } },
+          "confidence": { "type": "number" }
+        }
+      }
+    },
+    "floors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "levelId", "elevation", "boundary"],
+        "properties": {
+          "id": { "type": "string" },
+          "levelId": { "type": "string" },
+          "elevation": { "type": "number" },
+          "thickness": { "type": "number" },
+          "boundary": {
+            "type": "array",
+            "items": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
+          },
+          "confidence": { "type": "number" }
+        }
+      }
+    },
+    "ceilings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "levelId", "elevation", "boundary"],
+        "properties": {
+          "id": { "type": "string" },
+          "levelId": { "type": "string" },
+          "elevation": { "type": "number" },
+          "boundary": {
+            "type": "array",
+            "items": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
+          },
+          "confidence": { "type": "number" }
+        }
+      }
+    },
+    "rooms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "levelId", "center", "boundaryPolygon", "areaSqm", "perimeterM"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "levelId": { "type": "string" },
+          "center": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+          "boundaryPolygon": {
+            "type": "array",
+            "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+          },
+          "areaSqm": { "type": "number" },
+          "perimeterM": { "type": "number" },
+          "confidence": { "type": "number" }
+        }
+      }
+    },
+    "directShapes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "category"],
+        "properties": {
+          "id": { "type": "string" },
+          "category": { "type": "string" },
+          "levelId": { "type": ["string", "null"] },
+          "boundingBoxMin": { "type": "array", "items": { "type": "number" } },
+          "boundingBoxMax": { "type": "array", "items": { "type": "number" } },
+          "meshVertices": {
+            "type": "array",
+            "items": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
+          },
+          "meshTriangles": {
+            "type": "array",
+            "items": { "type": "array", "items": { "type": "integer" }, "minItems": 3, "maxItems": 3 }
+          },
+          "confidence": { "type": "number" }
+        }
+      }
+    }
+  }
+}

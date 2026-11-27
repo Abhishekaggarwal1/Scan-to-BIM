@@ -39,6 +39,10 @@ class Level:
 class Centerline:
     start_point: List[float]  # [x, y, z]
     end_point: List[float]    # [x, y, z]
+    geometry_type: str = "Line"  # "Line" or "Arc"
+    mid_point: Optional[List[float]] = None  # Point on arc for Revit Arc.Create(start, end, mid)
+    radius: Optional[float] = None
+    center: Optional[List[float]] = None     # [x, y, z] arc center
 
 
 @dataclass
@@ -118,6 +122,30 @@ class Ceiling:
 
 
 @dataclass
+class Room:
+    id: str
+    name: str
+    level_id: str
+    center: List[float]  # [x, y, z] for Revit room placement
+    boundary_polygon: List[List[float]] = field(default_factory=list)  # [[x, y], ...]
+    area_sqm: float = 0.0
+    perimeter_m: float = 0.0
+    confidence: float = 0.95
+
+
+@dataclass
+class DirectShapeFallback:
+    id: str
+    category: str = "GenericModel"  # BuiltInCategory name (e.g. GenericModel, StructuralFraming)
+    level_id: Optional[str] = None
+    bounding_box_min: List[float] = field(default_factory=list)
+    bounding_box_max: List[float] = field(default_factory=list)
+    mesh_vertices: List[List[float]] = field(default_factory=list)
+    mesh_triangles: List[List[int]] = field(default_factory=list)
+    confidence: float = 0.70
+
+
+@dataclass
 class ScanToBimModel:
     version: str = "1.0.0"
     metadata: ScanMetadata = field(default_factory=lambda: ScanMetadata(source_file="", generated_at=""))
@@ -127,6 +155,8 @@ class ScanToBimModel:
     beams: List[Beam] = field(default_factory=list)
     floors: List[Floor] = field(default_factory=list)
     ceilings: List[Ceiling] = field(default_factory=list)
+    rooms: List[Room] = field(default_factory=list)
+    direct_shapes: List[DirectShapeFallback] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert the BIM model to a dictionary suitable for JSON serialization."""
@@ -161,8 +191,12 @@ class ScanToBimModel:
                     "unconnectedHeight": round(w.unconnected_height, 4),
                     "thickness": round(w.thickness, 4),
                     "centerline": {
+                        "geometryType": w.centerline.geometry_type,
                         "startPoint": [round(c, 4) for c in w.centerline.start_point],
                         "endPoint": [round(c, 4) for c in w.centerline.end_point],
+                        **({"midPoint": [round(c, 4) for c in w.centerline.mid_point]} if w.centerline.mid_point else {}),
+                        **({"radius": round(w.centerline.radius, 4)} if w.centerline.radius else {}),
+                        **({"center": [round(c, 4) for c in w.centerline.center]} if w.centerline.center else {}),
                     },
                     "structural": w.structural,
                     "provenance": {
@@ -232,5 +266,31 @@ class ScanToBimModel:
                     "confidence": round(cl.confidence, 4),
                 }
                 for cl in self.ceilings
+            ],
+            "rooms": [
+                {
+                    "id": rm.id,
+                    "name": rm.name,
+                    "levelId": rm.level_id,
+                    "center": [round(c, 4) for c in rm.center],
+                    "boundaryPolygon": [[round(c, 4) for c in pt] for pt in rm.boundary_polygon],
+                    "areaSqm": round(rm.area_sqm, 4),
+                    "perimeterM": round(rm.perimeter_m, 4),
+                    "confidence": round(rm.confidence, 4),
+                }
+                for rm in self.rooms
+            ],
+            "directShapes": [
+                {
+                    "id": ds.id,
+                    "category": ds.category,
+                    "levelId": ds.level_id,
+                    "boundingBoxMin": [round(c, 4) for c in ds.bounding_box_min],
+                    "boundingBoxMax": [round(c, 4) for c in ds.bounding_box_max],
+                    "meshVertices": [[round(c, 4) for c in pt] for pt in ds.mesh_vertices],
+                    "meshTriangles": ds.mesh_triangles,
+                    "confidence": round(ds.confidence, 4),
+                }
+                for ds in self.direct_shapes
             ],
         }

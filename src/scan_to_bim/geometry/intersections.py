@@ -6,10 +6,19 @@ import numpy as np
 from scan_to_bim.bim.models import Wall
 
 
-def _line_intersection_2d(
-    p1: np.ndarray, p2: np.ndarray, p3: np.ndarray, p4: np.ndarray
+def line_intersection_2d(
+    p1: np.ndarray, p2: np.ndarray, p3: np.ndarray, p4: np.ndarray, extend: bool = True
 ) -> Optional[np.ndarray]:
-    """Finds intersection point of infinite 2D lines passing through (p1, p2) and (p3, p4)."""
+    """Finds intersection point of 2D lines passing through (p1, p2) and (p3, p4).
+    
+    Args:
+        p1, p2: Endpoints of first line segment.
+        p3, p4: Endpoints of second line segment.
+        extend: If True, treats lines as infinite; if False, restricts to line segments.
+        
+    Returns:
+        (2,) numpy array of intersection coordinates [x, y], or None if parallel / outside segments.
+    """
     x1, y1 = p1[0], p1[1]
     x2, y2 = p2[0], p2[1]
     x3, y3 = p3[0], p3[1]
@@ -20,9 +29,19 @@ def _line_intersection_2d(
         return None  # Parallel lines
 
     t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / denom
+    u = -((x1 - x2) * (y1 - y3) - (y1 - y2) * (x1 - x3)) / denom
+
+    if not extend:
+        # Check segment boundaries with small numerical tolerance
+        if not (-0.05 <= t <= 1.05 and -0.05 <= u <= 1.05):
+            return None
+
     ix = x1 + t * (x2 - x1)
     iy = y1 + t * (y2 - y1)
     return np.array([ix, iy])
+
+
+_line_intersection_2d = line_intersection_2d
 
 
 def snap_wall_intersections(
@@ -45,11 +64,18 @@ def snap_wall_intersections(
     num_walls = len(walls)
     for i in range(num_walls):
         w1 = walls[i]
+        # Only snap linear walls
+        if getattr(w1.centerline, "geometry_type", "Line") != "Line":
+            continue
+
         p1_start = np.array(w1.centerline.start_point)
         p1_end = np.array(w1.centerline.end_point)
 
         for j in range(i + 1, num_walls):
             w2 = walls[j]
+            if getattr(w2.centerline, "geometry_type", "Line") != "Line":
+                continue
+
             p2_start = np.array(w2.centerline.start_point)
             p2_end = np.array(w2.centerline.end_point)
 
@@ -66,7 +92,7 @@ def snap_wall_intersections(
                 dist = np.linalg.norm(pt1[:2] - pt2[:2])
                 if dist <= snap_tolerance:
                     # Compute intersection of both centerline lines
-                    intersect_2d = _line_intersection_2d(p1_start[:2], p1_end[:2], p2_start[:2], p2_end[:2])
+                    intersect_2d = line_intersection_2d(p1_start[:2], p1_end[:2], p2_start[:2], p2_end[:2], extend=True)
                     if intersect_2d is not None and np.linalg.norm(intersect_2d - pt1[:2]) <= snap_tolerance * 1.5:
                         shared_z = (pt1[2] + pt2[2]) / 2.0
                         snap_pt = [float(intersect_2d[0]), float(intersect_2d[1]), float(shared_z)]

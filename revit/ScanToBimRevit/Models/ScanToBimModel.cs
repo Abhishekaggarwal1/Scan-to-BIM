@@ -29,6 +29,12 @@ namespace ScanToBimRevit.Models
 
         [JsonProperty("ceilings")]
         public List<CeilingDto> Ceilings { get; set; } = new List<CeilingDto>();
+
+        [JsonProperty("rooms")]
+        public List<RoomDto> Rooms { get; set; } = new List<RoomDto>();
+
+        [JsonProperty("directShapes")]
+        public List<DirectShapeDto> DirectShapes { get; set; } = new List<DirectShapeDto>();
     }
 
     public class MetadataDto
@@ -66,11 +72,23 @@ namespace ScanToBimRevit.Models
 
     public class CenterlineDto
     {
+        [JsonProperty("geometryType")]
+        public string GeometryType { get; set; } = "Line";
+
         [JsonProperty("startPoint")]
         public List<double> StartPoint { get; set; } = new List<double>();
 
         [JsonProperty("endPoint")]
         public List<double> EndPoint { get; set; } = new List<double>();
+
+        [JsonProperty("midPoint")]
+        public List<double>? MidPoint { get; set; }
+
+        [JsonProperty("radius")]
+        public double? Radius { get; set; }
+
+        [JsonProperty("center")]
+        public List<double>? Center { get; set; }
     }
 
     public class ProvenanceDto
@@ -153,6 +171,9 @@ namespace ScanToBimRevit.Models
         [JsonProperty("baseLevelId")]
         public string BaseLevelId { get; set; } = string.Empty;
 
+        [JsonProperty("topLevelId")]
+        public string? TopLevelId { get; set; }
+
         [JsonProperty("height")]
         public double Height { get; set; }
 
@@ -221,6 +242,60 @@ namespace ScanToBimRevit.Models
 
         [JsonProperty("boundary")]
         public List<List<double>> Boundary { get; set; } = new List<List<double>>();
+
+        [JsonProperty("confidence")]
+        public double Confidence { get; set; }
+    }
+
+    public class RoomDto
+    {
+        [JsonProperty("id")]
+        public string Id { get; set; } = string.Empty;
+
+        [JsonProperty("name")]
+        public string Name { get; set; } = string.Empty;
+
+        [JsonProperty("levelId")]
+        public string LevelId { get; set; } = string.Empty;
+
+        [JsonProperty("center")]
+        public List<double> Center { get; set; } = new List<double>();
+
+        [JsonProperty("boundaryPolygon")]
+        public List<List<double>> BoundaryPolygon { get; set; } = new List<List<double>>();
+
+        [JsonProperty("areaSqm")]
+        public double AreaSqm { get; set; }
+
+        [JsonProperty("perimeterM")]
+        public double PerimeterM { get; set; }
+
+        [JsonProperty("confidence")]
+        public double Confidence { get; set; }
+    }
+
+    public class DirectShapeDto
+    {
+        [JsonProperty("id")]
+        public string Id { get; set; } = string.Empty;
+
+        [JsonProperty("category")]
+        public string Category { get; set; } = "GenericModel";
+
+        [JsonProperty("levelId")]
+        public string? LevelId { get; set; }
+
+        [JsonProperty("boundingBoxMin")]
+        public List<double> BoundingBoxMin { get; set; } = new List<double>();
+
+        [JsonProperty("boundingBoxMax")]
+        public List<double> BoundingBoxMax { get; set; } = new List<double>();
+
+        [JsonProperty("meshVertices")]
+        public List<List<double>> MeshVertices { get; set; } = new List<List<double>>();
+
+        [JsonProperty("meshTriangles")]
+        public List<List<int>> MeshTriangles { get; set; } = new List<List<int>>();
 
         [JsonProperty("confidence")]
         public double Confidence { get; set; }
