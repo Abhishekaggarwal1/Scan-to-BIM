@@ -16,9 +16,9 @@ namespace ScanToBimRevit.Factories
             _doc = doc ?? throw new ArgumentNullException(nameof(doc));
         }
 
-        public List<Wall> CreateWalls(IEnumerable<WallDto> wallDtos, Dictionary<string, Level> levelMap)
+        public Dictionary<string, Wall> CreateWalls(IEnumerable<WallDto> wallDtos, Dictionary<string, Level> levelMap)
         {
-            var createdWalls = new List<Wall>();
+            var wallMap = new Dictionary<string, Wall>();
 
             // Collect available WallTypes
             var wallTypes = new FilteredElementCollector(_doc)
@@ -31,7 +31,6 @@ namespace ScanToBimRevit.Factories
                 throw new InvalidOperationException("No WallTypes found in the active Revit project.");
             }
 
-            // Find default generic wall type
             var defaultWallType = wallTypes.FirstOrDefault(wt => wt.Kind == WallKind.Basic) ?? wallTypes.First();
 
             foreach (var wDto in wallDtos)
@@ -42,7 +41,6 @@ namespace ScanToBimRevit.Factories
                     if (baseLevel == null) continue;
                 }
 
-                // Convert endpoints from meters to Revit internal feet
                 var startPt = new XYZ(
                     wDto.Centerline.StartPoint[0] * MetersToFeet,
                     wDto.Centerline.StartPoint[1] * MetersToFeet,
@@ -55,7 +53,6 @@ namespace ScanToBimRevit.Factories
                     baseLevel.Elevation
                 );
 
-                // Ensure non-zero line length (minimum 10 mm)
                 if (startPt.DistanceTo(endPt) < (0.01 * MetersToFeet))
                 {
                     continue;
@@ -65,13 +62,11 @@ namespace ScanToBimRevit.Factories
                 double heightInFeet = wDto.UnconnectedHeight * MetersToFeet;
                 double thicknessInFeet = wDto.Thickness * MetersToFeet;
 
-                // Match WallType closest to scanned thickness
                 var selectedWallType = wallTypes
                     .Where(wt => wt.Kind == WallKind.Basic)
                     .OrderBy(wt => Math.Abs(wt.Width - thicknessInFeet))
                     .FirstOrDefault() ?? defaultWallType;
 
-                // Native Revit API wall creation
                 Wall newWall = Wall.Create(
                     _doc,
                     wallLine,
@@ -83,7 +78,6 @@ namespace ScanToBimRevit.Factories
                     wDto.Structural
                 );
 
-                // Assign provenance and confidence metadata into Comments parameter
                 Parameter commentsParam = newWall.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
                 if (commentsParam != null && !commentsParam.IsReadOnly)
                 {
@@ -91,10 +85,10 @@ namespace ScanToBimRevit.Factories
                     commentsParam.Set(provenanceInfo);
                 }
 
-                createdWalls.Add(newWall);
+                wallMap[wDto.Id] = newWall;
             }
 
-            return createdWalls;
+            return wallMap;
         }
     }
 }

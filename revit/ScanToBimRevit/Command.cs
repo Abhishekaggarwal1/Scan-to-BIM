@@ -25,7 +25,6 @@ namespace ScanToBimRevit
                 return Result.Failed;
             }
 
-            // Prompt user to select ScanToBimModel.json
             var openFileDialog = new OpenFileDialog
             {
                 Title = "Select Scan-to-BIM JSON Model",
@@ -68,22 +67,34 @@ namespace ScanToBimRevit
 
                 try
                 {
-                    // 1. Create / match Levels
+                    // 1. Levels
                     var levelFactory = new LevelFactory(doc);
                     var levelMap = levelFactory.CreateLevels(model.Levels);
 
-                    // 2. Create Walls
+                    // 2. Architectural Walls
                     var wallFactory = new WallFactory(doc);
-                    var createdWalls = wallFactory.CreateWalls(model.Walls, levelMap);
+                    var wallMap = wallFactory.CreateWalls(model.Walls, levelMap);
+
+                    // 3. Floors & Slabs
+                    var floorFactory = new FloorFactory(doc);
+                    var floors = floorFactory.CreateFloors(model.Floors, levelMap);
+
+                    // 4. Structural Columns & Hosted Openings
+                    var familyFactory = new FamilyInstanceFactory(doc);
+                    var columns = familyFactory.CreateColumns(model.Columns, levelMap);
+                    var openings = familyFactory.CreateOpenings(model.Walls, wallMap, levelMap);
 
                     transaction.Commit();
 
                     TaskDialog.Show(
                         "Scan to BIM - Success",
-                        $"Reconstructed native Revit elements from scan:\n\n" +
+                        $"Reconstructed native Revit BIM model:\n\n" +
                         $"• Source: {model.Metadata.SourceFile}\n" +
-                        $"• Levels matched/created: {levelMap.Count}\n" +
-                        $"• Walls generated: {createdWalls.Count}"
+                        $"• Levels: {levelMap.Count}\n" +
+                        $"• Walls: {wallMap.Count}\n" +
+                        $"• Floors: {floors.Count}\n" +
+                        $"• Columns: {columns.Count}\n" +
+                        $"• Hosted Openings (Doors/Windows): {openings.Count}"
                     );
 
                     return Result.Succeeded;

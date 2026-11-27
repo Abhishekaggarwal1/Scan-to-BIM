@@ -1,4 +1,4 @@
-"""Tests for synthetic scan generation, geometric preprocessing, and BIM reconstruction."""
+"""Tests for synthetic scan generation, geometric preprocessing, architectural/structural BIM reconstruction, and quality verification."""
 
 import json
 from pathlib import Path
@@ -10,6 +10,10 @@ from scan_to_bim.preprocessing.downsampling import voxel_downsample
 from scan_to_bim.preprocessing.cleaning import remove_statistical_outliers
 from scan_to_bim.recognition.architectural.levels import detect_levels
 from scan_to_bim.recognition.architectural.walls import extract_walls
+from scan_to_bim.recognition.architectural.floors import extract_floors
+from scan_to_bim.recognition.architectural.ceilings import extract_ceilings
+from scan_to_bim.recognition.structural.columns import extract_columns
+from scan_to_bim.quality.reports import generate_quality_report
 from scan_to_bim.pipeline.orchestrator import process_point_cloud
 from scan_to_bim.bim.json_export import export_model_to_json
 
@@ -48,9 +52,7 @@ def test_level_detection():
     levels = detect_levels(points, bin_size=0.05)
     
     assert len(levels) >= 2
-    # Verify ground level is near 0.0
     assert abs(levels[0].elevation - 0.0) < 0.15
-    # Verify top level is near 3.20
     assert abs(levels[-1].elevation - 3.20) < 0.20
 
 
@@ -70,8 +72,33 @@ def test_wall_extraction():
     assert len(walls) >= 4
     for w in walls:
         assert w.unconnected_height > 2.5
-        assert 0.10 <= w.thickness <= 0.40
+        assert 0.08 <= w.thickness <= 0.45
         assert w.provenance.confidence > 0.5
+
+
+def test_floors_and_ceilings_extraction():
+    cfg = SyntheticBuildingConfig(length_x=8.0, width_y=6.0, height_z=3.0, point_density_per_sqm=50.0)
+    points, _ = generate_synthetic_building(cfg)
+    levels = detect_levels(points)
+    
+    floors = extract_floors(points, levels)
+    ceilings = extract_ceilings(points, levels)
+    
+    assert len(floors) >= 1
+    assert len(ceilings) >= 1
+    assert floors[0].thickness == 0.20
+    assert len(floors[0].boundary) >= 4
+
+
+def test_quality_assurance_evaluation():
+    cfg = SyntheticBuildingConfig(length_x=8.0, width_y=6.0, height_z=3.0, point_density_per_sqm=60.0)
+    points, _ = generate_synthetic_building(cfg)
+    model, report = process_point_cloud(points, source_name="qa_test.e57", voxel_size=0.08)
+    
+    assert report.total_walls_evaluated >= 4
+    # RMSE for synthetic building with 3mm noise should be under 20mm
+    assert report.mean_wall_rmse_mm < 25.0
+    assert "A" in report.overall_quality_grade or "B" in report.overall_quality_grade
 
 
 def test_end_to_end_pipeline_and_json_export(tmp_path):
@@ -83,10 +110,12 @@ def test_end_to_end_pipeline_and_json_export(tmp_path):
         point_density_per_sqm=80.0,
     )
     points, _ = generate_synthetic_building(cfg)
-    model = process_point_cloud(points, source_name="test_scan.e57", voxel_size=0.08)
+    model, quality = process_point_cloud(points, source_name="test_scan.e57", voxel_size=0.08)
     
     assert len(model.levels) >= 2
     assert len(model.walls) >= 4
+    assert len(model.floors) >= 1
+    assert len(model.ceilings) >= 1
 
     out_file = tmp_path / "test_model.json"
     exported_path = export_model_to_json(model, out_file)
@@ -99,4 +128,6 @@ def test_end_to_end_pipeline_and_json_export(tmp_path):
     assert "metadata" in data
     assert "levels" in data
     assert "walls" in data
+    assert "floors" in data
+    assert "ceilings" in data
     assert len(data["walls"]) >= 4

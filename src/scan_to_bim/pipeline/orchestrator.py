@@ -1,10 +1,10 @@
-"""End-to-end Scan-to-BIM pipeline orchestrator."""
+"""End-to-end Scan-to-BIM pipeline orchestrator with full architectural and structural extraction."""
 
 import argparse
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 import numpy as np
 
 from scan_to_bim.bim.models import ScanToBimModel, ScanMetadata, CoordinateSystem
@@ -14,6 +14,11 @@ from scan_to_bim.preprocessing.cleaning import remove_statistical_outliers
 from scan_to_bim.recognition.architectural.levels import detect_levels
 from scan_to_bim.recognition.architectural.walls import extract_walls
 from scan_to_bim.recognition.architectural.openings import detect_openings
+from scan_to_bim.recognition.architectural.floors import extract_floors
+from scan_to_bim.recognition.architectural.ceilings import extract_ceilings
+from scan_to_bim.recognition.structural.columns import extract_columns
+from scan_to_bim.recognition.structural.beams import extract_beams
+from scan_to_bim.quality.reports import generate_quality_report, save_quality_report_json, QualityReport
 from scan_to_bim.datasets.synthetic.generator import generate_synthetic_building
 
 
@@ -21,8 +26,8 @@ def process_point_cloud(
     points: np.ndarray,
     source_name: str = "point_cloud.e57",
     voxel_size: float = 0.05,
-) -> ScanToBimModel:
-    """Processes a 3D point cloud and reconstructs a parametric BIM model.
+) -> Tuple[ScanToBimModel, QualityReport]:
+    """Processes a 3D point cloud and reconstructs a complete BIM model with quality verification.
     
     Args:
         points: (N, 3) raw point cloud coordinates.
@@ -30,7 +35,7 @@ def process_point_cloud(
         voxel_size: Downsampling resolution in meters.
         
     Returns:
-        Structured and validated ScanToBimModel instance.
+        (ScanToBimModel, QualityReport)
     """
     total_original = len(points)
     if total_original == 0:
@@ -43,13 +48,11 @@ def process_point_cloud(
     cleaned, _ = remove_statistical_outliers(downsampled, nb_neighbors=20, std_ratio=2.0)
     total_processed = len(cleaned)
 
-    # 3. Architectural Recognition: Level detection
+    # 3. Levels
     levels = detect_levels(cleaned)
 
-    # 4. Architectural Recognition: Wall extraction & thickness solving
+    # 4. Architectural Walls & Openings
     walls = extract_walls(cleaned, levels)
-
-    # 5. Openings: Detect doors and windows within each wall
     for wall in walls:
         p_start = np.array(wall.centerline.start_point)[:2]
         p_end = np.array(wall.centerline.end_point)[:2]
@@ -61,14 +64,25 @@ def process_point_cloud(
             u_proj = rel_xy @ u_axis
             v_proj = np.abs(rel_xy[:, 0] * u_axis[1] - rel_xy[:, 1] * u_axis[0])
             
-            # Points near this wall slice
             wall_mask = (u_proj >= -0.2) & (u_proj <= wall_len + 0.2) & (v_proj <= wall.thickness / 2.0 + 0.15)
             wall_pts = cleaned[wall_mask]
             
             openings = detect_openings(wall, wall_pts)
             wall.openings = openings
 
-    # 6. Package Metadata and Model
+    # 5. Floors & Slabs
+    floors = extract_floors(cleaned, levels)
+
+    # 6. Ceilings
+    ceilings = extract_ceilings(cleaned, levels)
+
+    # 7. Structural Columns
+    columns = extract_columns(cleaned, levels)
+
+    # 8. Structural Beams
+    beams = extract_beams(cleaned, levels)
+
+    # 9. Assembled Model
     metadata = ScanMetadata(
         source_file=source_name,
         generated_at=datetime.now(timezone.utc).isoformat(),
@@ -83,15 +97,23 @@ def process_point_cloud(
         metadata=metadata,
         levels=levels,
         walls=walls,
+        floors=floors,
+        ceilings=ceilings,
+        columns=columns,
+        beams=beams,
     )
 
-    return model
+    # 10. Quality Assurance & Accuracy Verification
+    quality_report = generate_quality_report(model, cleaned)
+
+    return model, quality_report
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Automated Scan-to-BIM Pipeline")
     parser.add_argument("--input", "-i", type=str, help="Path to input E57 point cloud")
     parser.add_argument("--output", "-o", type=str, default="output/ScanToBimModel.json", help="Output JSON path")
+    parser.add_argument("--report", "-r", type=str, default="output/QualityReport.json", help="Output Quality Report path")
     parser.add_argument("--synthetic", action="store_true", help="Generate and run on synthetic building scan")
     parser.add_argument("--voxel-size", type=float, default=0.05, help="Voxel downsample size in meters")
 
@@ -121,15 +143,25 @@ def main(argv=None):
         return 1
 
     print(f"[INFO] Ingested {len(points):,} points from {source_name}")
-    print("[INFO] Processing point cloud (downsampling, level detection, wall extraction)...")
-    model = process_point_cloud(points, source_name=source_name, voxel_size=args.voxel_size)
+    print("[INFO] Executing Scan-to-BIM reconstruction pipeline...")
+    model, quality = process_point_cloud(points, source_name=source_name, voxel_size=args.voxel_size)
 
     out_file = export_model_to_json(model, args.output)
-    print(f"[SUCCESS] Reconstructed BIM model exported to {out_file}")
-    print(f"          - Levels detected: {len(model.levels)}")
+    report_file = save_quality_report_json(quality, args.report)
+
+    print(f"[SUCCESS] Reconstructed BIM model exported to: {out_file}")
+    print(f"          - Levels detected:     {len(model.levels)}")
     print(f"          - Walls reconstructed: {len(model.walls)}")
+    print(f"          - Floors/Slabs:        {len(model.floors)}")
+    print(f"          - Ceilings:            {len(model.ceilings)}")
+    print(f"          - Structural Columns:  {len(model.columns)}")
+    print(f"          - Structural Beams:    {len(model.beams)}")
     total_openings = sum(len(w.openings) for w in model.walls)
-    print(f"          - Openings (Doors/Windows): {total_openings}")
+    print(f"          - Openings detected:   {total_openings}")
+    print(f"[QUALITY] Verification Report:  {report_file}")
+    print(f"          - Grade:               {quality.overall_quality_grade}")
+    print(f"          - Mean Wall RMSE:      {quality.mean_wall_rmse_mm:.2f} mm")
+    print(f"          - P95 Wall RMSE:       {quality.p95_wall_rmse_mm:.2f} mm")
     return 0
 
 
