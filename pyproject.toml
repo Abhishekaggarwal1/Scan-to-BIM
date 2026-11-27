@@ -18,6 +18,7 @@ dependencies = [
     "scikit-learn>=1.2.0",
     "pye57>=0.4.1",
     "open3d>=0.17.0",
+    "psutil>=5.9.0",
 ]
 
 [project.optional-dependencies]
@@ -32,6 +33,7 @@ ifc = [
 
 [project.scripts]
 scan-to-bim = "scan_to_bim.pipeline.orchestrator:main"
+scan-to-bim-gui = "scan_to_bim.ui.gui:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
