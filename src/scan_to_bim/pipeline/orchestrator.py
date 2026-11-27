@@ -27,6 +27,7 @@ def process_point_cloud(
     points: np.ndarray,
     source_name: str = "point_cloud.e57",
     voxel_size: float = 0.05,
+    detect_curved_walls: bool = False,
 ) -> Tuple[ScanToBimModel, QualityReport]:
     """Processes a 3D point cloud and reconstructs a complete BIM model with quality verification.
     
@@ -34,6 +35,7 @@ def process_point_cloud(
         points: (N, 3) raw point cloud coordinates.
         source_name: Name or path of the input file.
         voxel_size: Downsampling resolution in meters.
+        detect_curved_walls: Whether to detect circular curved walls.
         
     Returns:
         (ScanToBimModel, QualityReport)
@@ -53,8 +55,10 @@ def process_point_cloud(
     levels = detect_levels(cleaned)
 
     # 4. Architectural Walls & Openings
-    walls = extract_walls(cleaned, levels)
+    walls = extract_walls(cleaned, levels, detect_curved_walls=detect_curved_walls)
     for wall in walls:
+        if getattr(wall.centerline, "geometry_type", "Line") != "Line":
+            continue
         p_start = np.array(wall.centerline.start_point)[:2]
         p_end = np.array(wall.centerline.end_point)[:2]
         wall_vec = p_end - p_start
@@ -121,6 +125,7 @@ def main(argv=None):
     parser.add_argument("--report", "-r", type=str, default="output/QualityReport.json", help="Output Quality Report path")
     parser.add_argument("--synthetic", action="store_true", help="Generate and run on synthetic building scan")
     parser.add_argument("--voxel-size", type=float, default=0.05, help="Voxel downsample size in meters")
+    parser.add_argument("--curved", action="store_true", help="Enable curved (circular arc) wall detection")
 
     args = parser.parse_args(argv)
 
@@ -149,7 +154,12 @@ def main(argv=None):
 
     print(f"[INFO] Ingested {len(points):,} points from {source_name}")
     print("[INFO] Executing Scan-to-BIM reconstruction pipeline...")
-    model, quality = process_point_cloud(points, source_name=source_name, voxel_size=args.voxel_size)
+    model, quality = process_point_cloud(
+        points,
+        source_name=source_name,
+        voxel_size=args.voxel_size,
+        detect_curved_walls=args.curved,
+    )
 
     out_file = export_model_to_json(model, args.output)
     report_file = save_quality_report_json(quality, args.report)
