@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scan-to-bim"
+version = "0.1.0"
+description = "Automated Scan-to-BIM: E57 Point Cloud to Native Revit BIM"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [
+    { name = "Abhishek Aggarwal", email = "abhishek@example.com" }
+]
+dependencies = [
+    "numpy>=1.24.0",
+    "scipy>=1.10.0",
+    "scikit-learn>=1.2.0",
+    "pye57>=0.4.1",
+    "open3d>=0.17.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+    "black>=23.0.0",
+    "flake8>=6.0.0",
+]
+ifc = [
+    "ifcopenshell>=0.7.0",
+]
+
+[project.scripts]
+scan-to-bim = "scan_to_bim.pipeline.orchestrator:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-p no:dash"

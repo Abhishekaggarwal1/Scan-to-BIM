@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>Automated Scan-to-BIM</Name>
+    <Assembly>ScanToBimRevit.dll</Assembly>
+    <AddInId>8F5E7B21-4E7B-4B56-9A82-53678091A421</AddInId>
+    <FullClassName>ScanToBimRevit.App</FullClassName>
+    <VendorId>SCAN2BIM</VendorId>
+    <VendorDescription>Automated Scan-to-BIM Engineering</VendorDescription>
+  </AddIn>
+</RevitAddIns>

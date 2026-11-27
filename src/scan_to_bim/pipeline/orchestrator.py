@@ -1,0 +1,137 @@
+"""End-to-end Scan-to-BIM pipeline orchestrator."""
+
+import argparse
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+import numpy as np
+
+from scan_to_bim.bim.models import ScanToBimModel, ScanMetadata, CoordinateSystem
+from scan_to_bim.bim.json_export import export_model_to_json
+from scan_to_bim.preprocessing.downsampling import voxel_downsample
+from scan_to_bim.preprocessing.cleaning import remove_statistical_outliers
+from scan_to_bim.recognition.architectural.levels import detect_levels
+from scan_to_bim.recognition.architectural.walls import extract_walls
+from scan_to_bim.recognition.architectural.openings import detect_openings
+from scan_to_bim.datasets.synthetic.generator import generate_synthetic_building
+
+
+def process_point_cloud(
+    points: np.ndarray,
+    source_name: str = "point_cloud.e57",
+    voxel_size: float = 0.05,
+) -> ScanToBimModel:
+    """Processes a 3D point cloud and reconstructs a parametric BIM model.
+    
+    Args:
+        points: (N, 3) raw point cloud coordinates.
+        source_name: Name or path of the input file.
+        voxel_size: Downsampling resolution in meters.
+        
+    Returns:
+        Structured and validated ScanToBimModel instance.
+    """
+    total_original = len(points)
+    if total_original == 0:
+        raise ValueError("Input point cloud is empty.")
+
+    # 1. Preprocessing: Voxel downsampling
+    downsampled = voxel_downsample(points, voxel_size=voxel_size)
+
+    # 2. Preprocessing: Statistical outlier noise removal
+    cleaned, _ = remove_statistical_outliers(downsampled, nb_neighbors=20, std_ratio=2.0)
+    total_processed = len(cleaned)
+
+    # 3. Architectural Recognition: Level detection
+    levels = detect_levels(cleaned)
+
+    # 4. Architectural Recognition: Wall extraction & thickness solving
+    walls = extract_walls(cleaned, levels)
+
+    # 5. Openings: Detect doors and windows within each wall
+    for wall in walls:
+        p_start = np.array(wall.centerline.start_point)[:2]
+        p_end = np.array(wall.centerline.end_point)[:2]
+        wall_vec = p_end - p_start
+        wall_len = np.linalg.norm(wall_vec)
+        if wall_len > 0:
+            u_axis = wall_vec / wall_len
+            rel_xy = cleaned[:, :2] - p_start
+            u_proj = rel_xy @ u_axis
+            v_proj = np.abs(rel_xy[:, 0] * u_axis[1] - rel_xy[:, 1] * u_axis[0])
+            
+            # Points near this wall slice
+            wall_mask = (u_proj >= -0.2) & (u_proj <= wall_len + 0.2) & (v_proj <= wall.thickness / 2.0 + 0.15)
+            wall_pts = cleaned[wall_mask]
+            
+            openings = detect_openings(wall, wall_pts)
+            wall.openings = openings
+
+    # 6. Package Metadata and Model
+    metadata = ScanMetadata(
+        source_file=source_name,
+        generated_at=datetime.now(timezone.utc).isoformat(),
+        units="meters",
+        coordinate_system=CoordinateSystem(),
+        total_points_original=total_original,
+        total_points_processed=total_processed,
+    )
+
+    model = ScanToBimModel(
+        version="1.0.0",
+        metadata=metadata,
+        levels=levels,
+        walls=walls,
+    )
+
+    return model
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Automated Scan-to-BIM Pipeline")
+    parser.add_argument("--input", "-i", type=str, help="Path to input E57 point cloud")
+    parser.add_argument("--output", "-o", type=str, default="output/ScanToBimModel.json", help="Output JSON path")
+    parser.add_argument("--synthetic", action="store_true", help="Generate and run on synthetic building scan")
+    parser.add_argument("--voxel-size", type=float, default=0.05, help="Voxel downsample size in meters")
+
+    args = parser.parse_args(argv)
+
+    if args.synthetic:
+        print("[INFO] Generating calibrated synthetic building point cloud...")
+        points, gt = generate_synthetic_building()
+        source_name = "synthetic_building_scan.e57"
+    elif args.input:
+        in_path = Path(args.input)
+        if not in_path.exists():
+            print(f"[ERROR] Input file does not exist: {in_path}", file=sys.stderr)
+            return 1
+        source_name = in_path.name
+        if in_path.suffix.lower() == ".e57":
+            from scan_to_bim.e57.reader import E57Reader
+            reader = E57Reader(in_path)
+            points = reader.read_all_scans()
+        elif in_path.suffix.lower() == ".npy":
+            points = np.load(in_path)
+        else:
+            print(f"[ERROR] Unsupported file extension: {in_path.suffix}", file=sys.stderr)
+            return 1
+    else:
+        print("[ERROR] Please provide --input or --synthetic", file=sys.stderr)
+        return 1
+
+    print(f"[INFO] Ingested {len(points):,} points from {source_name}")
+    print("[INFO] Processing point cloud (downsampling, level detection, wall extraction)...")
+    model = process_point_cloud(points, source_name=source_name, voxel_size=args.voxel_size)
+
+    out_file = export_model_to_json(model, args.output)
+    print(f"[SUCCESS] Reconstructed BIM model exported to {out_file}")
+    print(f"          - Levels detected: {len(model.levels)}")
+    print(f"          - Walls reconstructed: {len(model.walls)}")
+    total_openings = sum(len(w.openings) for w in model.walls)
+    print(f"          - Openings (Doors/Windows): {total_openings}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
