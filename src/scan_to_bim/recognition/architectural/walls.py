@@ -298,15 +298,32 @@ def _extract_walls_for_story(
         diff = inlier_pts_xy - origin
         u_proj = diff @ u_dir
 
-        length = float(np.max(u_proj) - np.min(u_proj))
-        if length >= min_wall_length:
-            faces.append(_CandidateFace(
-                origin=origin,
-                u_dir=u_dir,
-                inliers_count=len(inliers),
-                u_min=float(np.min(u_proj)),
-                u_max=float(np.max(u_proj)),
-            ))
+        # Split collinear points at gaps > 0.50m so separate collinear walls are not merged
+        order = np.argsort(u_proj)
+        u_sorted = u_proj[order]
+        pts_sorted = inlier_pts_xy[order]
+        gap_indices = np.where(np.diff(u_sorted) > 0.50)[0]
+        splits = np.split(pts_sorted, gap_indices + 1)
+
+        for seg_pts in splits:
+            if len(seg_pts) < min_points_per_wall:
+                continue
+            seg_origin = np.mean(seg_pts, axis=0)
+            seg_centered = seg_pts - seg_origin
+            seg_cov = seg_centered.T @ seg_centered
+            _, seg_eigvecs = np.linalg.eigh(seg_cov)
+            seg_dir = seg_eigvecs[:, 1]
+            seg_u = seg_centered @ seg_dir
+            seg_u_min = float(np.min(seg_u))
+            seg_u_max = float(np.max(seg_u))
+            if (seg_u_max - seg_u_min) >= min_wall_length:
+                faces.append(_CandidateFace(
+                    origin=seg_origin,
+                    u_dir=seg_dir,
+                    inliers_count=len(seg_pts),
+                    u_min=seg_u_min,
+                    u_max=seg_u_max,
+                ))
 
         keep_mask = np.ones(len(remaining_pts_xy), dtype=bool)
         keep_mask[inliers] = False
@@ -323,7 +340,11 @@ def _extract_walls_for_story(
 
         best_pair_idx = -1
         best_gap = 0.0
+        best_overlap = -1.0
+        best_f2_u_min = 0.0
+        best_f2_u_max = 0.0
 
+        f1_len = f1.u_max - f1.u_min
         for j in range(i + 1, num_faces):
             f2 = faces[j]
             if f2.paired:
@@ -334,10 +355,25 @@ def _extract_walls_for_story(
                 continue
 
             gap = abs(float(np.dot(f2.origin - f1.origin, f1.v_perp)))
-            if 0.08 <= gap <= 0.45:
+            if not (0.08 <= gap <= 0.45):
+                continue
+
+            p2_a = f2.origin + f2.u_min * f2.u_dir
+            p2_b = f2.origin + f2.u_max * f2.u_dir
+            f2_u_a = float(np.dot(p2_a - f1.origin, f1.u_dir))
+            f2_u_b = float(np.dot(p2_b - f1.origin, f1.u_dir))
+            f2_u_min = min(f2_u_a, f2_u_b)
+            f2_u_max = max(f2_u_a, f2_u_b)
+
+            overlap = min(f1.u_max, f2_u_max) - max(f1.u_min, f2_u_min)
+            f2_len = f2_u_max - f2_u_min
+            min_req_overlap = min(min_wall_length, 0.5 * min(f1_len, f2_len))
+            if overlap >= min_req_overlap and overlap > best_overlap:
                 best_pair_idx = j
                 best_gap = gap
-                break
+                best_overlap = overlap
+                best_f2_u_min = f2_u_min
+                best_f2_u_max = f2_u_max
 
         if best_pair_idx != -1:
             f2 = faces[best_pair_idx]
@@ -348,10 +384,11 @@ def _extract_walls_for_story(
             thickness_measured = True
             sample_count = f1.inliers_count + f2.inliers_count
 
-            mid_origin = (f1.origin + f2.origin) / 2.0
+            perp_offset = float(np.dot(f2.origin - f1.origin, f1.v_perp))
+            mid_origin = f1.origin + 0.5 * perp_offset * f1.v_perp
             u_dir = f1.u_dir
-            u_min = min(f1.u_min, f2.u_min)
-            u_max = max(f1.u_max, f2.u_max)
+            u_min = min(f1.u_min, best_f2_u_min)
+            u_max = max(f1.u_max, best_f2_u_max)
 
             p_start_2d = mid_origin + u_min * u_dir
             p_end_2d = mid_origin + u_max * u_dir
