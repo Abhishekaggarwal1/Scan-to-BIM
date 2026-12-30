@@ -171,9 +171,44 @@ def extract_walls(
     if len(points) < min_points_per_wall or len(levels) < 1:
         return []
 
-    base_level = levels[0]
-    top_level = levels[1] if len(levels) > 1 else None
+    story_pairs = (
+        [(levels[i], levels[i + 1]) for i in range(len(levels) - 1)]
+        if len(levels) > 1
+        else [(levels[0], None)]
+    )
 
+    all_walls: List[Wall] = []
+    wall_counter = 1
+
+    for base_level, top_level in story_pairs:
+        story_walls, wall_counter = _extract_walls_for_story(
+            points=points,
+            base_level=base_level,
+            top_level=top_level,
+            start_wall_counter=wall_counter,
+            min_wall_length=min_wall_length,
+            face_distance_threshold=face_distance_threshold,
+            min_points_per_wall=min_points_per_wall,
+            max_iterations=max_iterations,
+            detect_curved_walls=detect_curved_walls,
+        )
+        all_walls.extend(story_walls)
+
+    return all_walls
+
+
+def _extract_walls_for_story(
+    points: np.ndarray,
+    base_level: Level,
+    top_level: Optional[Level],
+    start_wall_counter: int,
+    min_wall_length: float,
+    face_distance_threshold: float,
+    min_points_per_wall: int,
+    max_iterations: int,
+    detect_curved_walls: bool,
+) -> Tuple[List[Wall], int]:
+    """Extracts and snaps walls for a single building story."""
     base_z = base_level.elevation
     top_z = top_level.elevation if top_level else (base_z + 3.0)
     story_height = top_z - base_z
@@ -183,10 +218,10 @@ def extract_walls(
     candidate_pts = points[vertical_mask]
 
     if len(candidate_pts) < min_points_per_wall:
-        return []
+        return [], start_wall_counter
 
     remaining_pts_xy = candidate_pts[:, :2].copy()
-    wall_counter = 1
+    wall_counter = start_wall_counter
     curved_walls: List[Wall] = []
 
     # Step 1: Detect curved (circular arc) walls if explicitly enabled
@@ -354,4 +389,4 @@ def extract_walls(
     # Step 4: Snap linear wall intersections
     linear_walls = snap_wall_intersections(paired_walls)
 
-    return linear_walls + curved_walls
+    return linear_walls + curved_walls, wall_counter
