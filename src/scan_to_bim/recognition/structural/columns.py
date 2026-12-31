@@ -101,6 +101,10 @@ def extract_columns(
             # Rotation angle of primary axis
             rotation_z = float(np.arctan2(u_axis[1], u_axis[0]))
 
+            sample_score = min(1.0, len(c_pts_xy) / max(min_points_per_column * 3.0, 1.0))
+            fit_score = max(0.0, 1.0 - (std_r / max(mean_r, 1e-4)) * 0.5) if profile == "Circular" else max(0.0, 1.0 - (aspect_ratio - 1.0) * 0.15)
+            col_conf = round(max(0.45, min(0.98, 0.50 + 0.25 * sample_score + 0.23 * fit_score)), 3)
+
             col = Column(
                 id=f"col-{col_idx:03d}",
                 base_level_id=base_level.id,
@@ -110,7 +114,7 @@ def extract_columns(
                 dimensions=dimensions,
                 location=location,
                 rotation_z=round(rotation_z, 4),
-                confidence=0.92,
+                confidence=col_conf,
             )
             columns.append(col)
             col_idx += 1

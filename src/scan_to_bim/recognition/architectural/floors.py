@@ -1,5 +1,6 @@
 """Architectural floor and slab recognition from horizontal point cloud planes."""
 
+import math
 from typing import List, Tuple, Optional
 import numpy as np
 from scipy.spatial import ConvexHull
@@ -63,13 +64,17 @@ def extract_floors(
                 [float(x_min), float(y_min), float(target_z)],
             ]
 
+        z_std = float(np.std(slab_pts[:, 2] - target_z))
+        pt_factor = min(1.0, len(slab_pts) / max(min_points_count * 4.0, 1.0))
+        conf = round(max(0.40, min(0.99, 0.50 + 0.30 * pt_factor + 0.19 * math.exp(-z_std / 0.05))), 3)
+
         floor = Floor(
             id=f"floor-{idx + 1:02d}",
             level_id=lvl.id,
             elevation=round(float(target_z), 4),
             thickness=0.20,  # Standard default physical slab thickness
             boundary=boundary_3d,
-            confidence=0.95,
+            confidence=conf,
         )
         floors.append(floor)
 

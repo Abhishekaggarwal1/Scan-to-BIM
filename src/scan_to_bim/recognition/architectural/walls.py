@@ -130,13 +130,22 @@ def _fit_ransac_circle_2d(
 
 
 class _CandidateFace:
-    def __init__(self, origin: np.ndarray, u_dir: np.ndarray, inliers_count: int, u_min: float, u_max: float):
+    def __init__(
+        self,
+        origin: np.ndarray,
+        u_dir: np.ndarray,
+        inliers_count: int,
+        u_min: float,
+        u_max: float,
+        rmse: float = 0.0,
+    ):
         self.origin = origin
         self.u_dir = u_dir
         self.v_perp = np.array([-u_dir[1], u_dir[0]])
         self.inliers_count = inliers_count
         self.u_min = u_min
         self.u_max = u_max
+        self.rmse = rmse
         self.paired = False
 
 
@@ -248,6 +257,11 @@ def _extract_walls_for_story(
             p_mid = [float(center_2d[0] + radius * math.cos(theta_mid)), float(center_2d[1] + radius * math.sin(theta_mid)), float(base_z)]
             arc_center = [float(center_2d[0]), float(center_2d[1]), float(base_z)]
 
+            inlier_arc_pts = remaining_pts_xy[inliers]
+            arc_radii = np.hypot(inlier_arc_pts[:, 0] - center_2d[0], inlier_arc_pts[:, 1] - center_2d[1])
+            arc_rmse = round(float(np.sqrt(np.mean((arc_radii - radius) ** 2))), 4)
+            arc_conf = round(max(0.10, min(0.98, 0.95 * min(1.0, len(inliers) / 50.0) * math.exp(-arc_rmse / 0.05))), 3)
+
             curved_wall = Wall(
                 id=f"wall-{wall_counter:03d}",
                 category="ArchitecturalWall",
@@ -267,8 +281,8 @@ def _extract_walls_for_story(
                 provenance=WallProvenance(
                     thickness_measured=False,
                     sample_points_count=len(inliers),
-                    point_to_surface_deviation_rmse=0.005,
-                    confidence=0.90,
+                    point_to_surface_deviation_rmse=arc_rmse,
+                    confidence=arc_conf,
                 ),
             )
             curved_walls.append(curved_wall)
@@ -314,6 +328,8 @@ def _extract_walls_for_story(
             _, seg_eigvecs = np.linalg.eigh(seg_cov)
             seg_dir = seg_eigvecs[:, 1]
             seg_u = seg_centered @ seg_dir
+            seg_v = seg_centered @ np.array([-seg_dir[1], seg_dir[0]])
+            seg_rmse = float(np.sqrt(np.mean(seg_v ** 2)))
             seg_u_min = float(np.min(seg_u))
             seg_u_max = float(np.max(seg_u))
             if (seg_u_max - seg_u_min) >= min_wall_length:
@@ -323,6 +339,7 @@ def _extract_walls_for_story(
                     inliers_count=len(seg_pts),
                     u_min=seg_u_min,
                     u_max=seg_u_max,
+                    rmse=seg_rmse,
                 ))
 
         keep_mask = np.ones(len(remaining_pts_xy), dtype=bool)
@@ -383,6 +400,7 @@ def _extract_walls_for_story(
             wall_thickness = best_gap
             thickness_measured = True
             sample_count = f1.inliers_count + f2.inliers_count
+            wall_rmse = round(float((f1.rmse + f2.rmse) / 2.0), 4)
 
             perp_offset = float(np.dot(f2.origin - f1.origin, f1.v_perp))
             mid_origin = f1.origin + 0.5 * perp_offset * f1.v_perp
@@ -397,12 +415,17 @@ def _extract_walls_for_story(
             wall_thickness = 0.20
             thickness_measured = False
             sample_count = f1.inliers_count
+            wall_rmse = round(float(f1.rmse), 4)
             u_dir = f1.u_dir
             p_start_2d = f1.origin + f1.u_min * u_dir
             p_end_2d = f1.origin + f1.u_max * u_dir
 
         start_pt = [float(p_start_2d[0]), float(p_start_2d[1]), float(base_z)]
         end_pt = [float(p_end_2d[0]), float(p_end_2d[1]), float(base_z)]
+
+        base_factor = 0.98 if thickness_measured else 0.85
+        sample_factor = min(1.0, sample_count / 50.0)
+        wall_conf = round(max(0.10, min(0.99, base_factor * sample_factor * math.exp(-wall_rmse / 0.05))), 3)
 
         wall = Wall(
             id=f"wall-{wall_counter:03d}",
@@ -416,8 +439,8 @@ def _extract_walls_for_story(
             provenance=WallProvenance(
                 thickness_measured=thickness_measured,
                 sample_points_count=sample_count,
-                point_to_surface_deviation_rmse=0.003 if thickness_measured else 0.010,
-                confidence=0.96 if thickness_measured else 0.85,
+                point_to_surface_deviation_rmse=wall_rmse,
+                confidence=wall_conf,
             ),
         )
         paired_walls.append(wall)
