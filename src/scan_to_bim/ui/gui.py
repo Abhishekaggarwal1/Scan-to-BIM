@@ -678,11 +678,7 @@ def main():
     root.mainloop()
 
 
-if __name__ == "__main__":
-    main()
-
-
-# --- 3D View Tab Helpers (appended to ScanToBimApp via monkey-patch or method binding) ---
+# --- 3D View Tab Helpers ---
 def _build_3d_tab(self):
     bar = ttk.Frame(self.tab_3d)
     bar.pack(fill=tk.X, pady=(0, 4))
@@ -769,3 +765,7 @@ ScanToBimStudioApp._build_3d_tab = _build_3d_tab
 ScanToBimStudioApp._on_3d_drag = _on_3d_drag
 ScanToBimStudioApp._on_3d_zoom = _on_3d_zoom
 ScanToBimStudioApp._draw_3d_preview = _draw_3d_preview
+
+
+if __name__ == "__main__":
+    main()
