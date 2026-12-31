@@ -128,9 +128,17 @@ namespace ScanToBimRevit.Factories
                     FamilySymbol? targetSymbol = (op.Category == "Door") ? doorSymbol : windowSymbol;
                     if (targetSymbol == null) continue;
 
-                    // Calculate insertion location along host wall centerline
+                    // Calculate insertion location along host wall centerline, clamped safely inside wall ends
+                    double wallLenFeet = pStart.DistanceTo(pEnd);
+                    double halfWidthFeet = (op.Width / 2.0) * MetersToFeet;
+                    double endMarginFeet = 0.10 * MetersToFeet;
+                    if (wallLenFeet < (2.0 * halfWidthFeet + 2.0 * endMarginFeet))
+                    {
+                        continue;
+                    }
                     double offsetInFeet = (op.OffsetFromStart + (op.Width / 2.0)) * MetersToFeet;
-                    double sillInFeet = op.SillHeight * MetersToFeet;
+                    offsetInFeet = Math.Max(halfWidthFeet + endMarginFeet, Math.Min(wallLenFeet - halfWidthFeet - endMarginFeet, offsetInFeet));
+                    double sillInFeet = Math.Max(0.0, op.SillHeight) * MetersToFeet;
                     XYZ insertPt = pStart + wallDir * offsetInFeet + new XYZ(0, 0, sillInFeet);
 
                     try
