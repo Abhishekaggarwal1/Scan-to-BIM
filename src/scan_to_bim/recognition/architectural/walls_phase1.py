@@ -975,3 +975,203 @@ def refit_wall_faces_from_points(
     cluttered += validate_wall_face_measurements(walls, points, bin_size)
     mean_err = float(np.mean(face_errors_mm)) if face_errors_mm else 0.0
     return walls, cluttered, round(mean_err, 2)
+
+
+def _fit_1d_em_two_gauss_uniform(
+    v: np.ndarray,
+    mu1_init: float,
+    mu2_init: float,
+    width: float = 0.70,
+    iters: int = 15,
+) -> Tuple[float, float, float, float]:
+    """Fits 2 Gaussians + 1 Uniform clutter component along wall normal v."""
+    mu1, mu2 = float(mu1_init), float(mu2_init)
+    sigma = 0.010
+    pi1, pi2, pic = 0.40, 0.40, 0.20
+    u_dens = 1.0 / max(width, 1e-3)
+
+    for _ in range(iters):
+        var = max(sigma * sigma, 1e-6)
+        norm_c = 1.0 / math.sqrt(2.0 * math.pi * var)
+        g1 = pi1 * norm_c * np.exp(-0.5 * ((v - mu1) ** 2) / var)
+        g2 = pi2 * norm_c * np.exp(-0.5 * ((v - mu2) ** 2) / var)
+        gu = pic * u_dens
+        denom = g1 + g2 + gu + 1e-12
+        r1 = g1 / denom
+        r2 = g2 / denom
+        ru = gu / denom
+
+        n1 = float(np.sum(r1))
+        n2 = float(np.sum(r2))
+        nu = float(np.sum(ru))
+        n_tot = max(float(len(v)), 1.0)
+        if n1 < 3 or n2 < 3:
+            break
+
+        mu1 = float(np.sum(r1 * v) / n1)
+        mu2 = float(np.sum(r2 * v) / n2)
+        sigma = math.sqrt(float(np.sum(r1 * (v - mu1) ** 2 + r2 * (v - mu2) ** 2) / (n1 + n2)))
+        sigma = max(0.002, min(0.050, sigma))
+        pi1 = max(0.05, n1 / n_tot)
+        pi2 = max(0.05, n2 / n_tot)
+        pic = max(0.01, nu / n_tot)
+        s_pi = pi1 + pi2 + pic
+        pi1, pi2, pic = pi1 / s_pi, pi2 / s_pi, pic / s_pi
+
+    return mu1, mu2, sigma, pic
+
+
+def _fit_1d_em_one_gauss_uniform(
+    v: np.ndarray,
+    mu_init: float,
+    width: float = 0.70,
+    iters: int = 15,
+) -> Tuple[float, float, float]:
+    """Fits 1 Gaussian + 1 Uniform clutter component along wall normal v."""
+    mu = float(mu_init)
+    sigma = 0.010
+    pi1, pic = 0.75, 0.25
+    u_dens = 1.0 / max(width, 1e-3)
+
+    for _ in range(iters):
+        var = max(sigma * sigma, 1e-6)
+        norm_c = 1.0 / math.sqrt(2.0 * math.pi * var)
+        g1 = pi1 * norm_c * np.exp(-0.5 * ((v - mu) ** 2) / var)
+        gu = pic * u_dens
+        denom = g1 + gu + 1e-12
+        r1 = g1 / denom
+        ru = gu / denom
+
+        n1 = float(np.sum(r1))
+        nu = float(np.sum(ru))
+        n_tot = max(float(len(v)), 1.0)
+        if n1 < 3:
+            break
+
+        mu = float(np.sum(r1 * v) / n1)
+        sigma = math.sqrt(float(np.sum(r1 * (v - mu) ** 2) / n1))
+        sigma = max(0.002, min(0.050, sigma))
+        pi1 = max(0.05, n1 / n_tot)
+        pic = max(0.01, nu / n_tot)
+        s_pi = pi1 + pic
+        pi1, pic = pi1 / s_pi, pic / s_pi
+
+    return mu, sigma, pic
+
+
+def measure_wall_mixture(
+    wall: Wall,
+    points: np.ndarray,
+    bin_size: float = 0.005,
+    section_len: float = 1.0,
+) -> Dict[str, Any]:
+    """Measures a wall using short-section 1D Gaussian+Uniform mixture models."""
+    p0 = np.array(wall.centerline.start_point[:2], dtype=float)
+    p1 = np.array(wall.centerline.end_point[:2], dtype=float)
+    v = p1 - p0
+    vl = float(np.linalg.norm(v))
+    if vl < 1e-4:
+        return {"both_faces_visible": False, "face_noise_mm": 50.0, "clutter_share": 1.0, "length_coverage": 0.0, "height_coverage": 0.0, "score": 0.0}
+
+    u = v / vl
+    n = np.array([-u[1], u[0]])
+    rel = points[:, :2] - p0
+    up = rel @ u
+    vp = rel @ n
+    zp = points[:, 2] - wall.centerline.start_point[2]
+
+    mask = (up >= 0.05) & (up <= vl - 0.05) & (np.abs(vp) <= 0.35)
+    vp_sub = vp[mask]
+    up_sub = up[mask]
+    zp_sub = zp[mask]
+
+    if len(vp_sub) < 20:
+        return {"both_faces_visible": False, "face_noise_mm": 50.0, "clutter_share": 1.0, "length_coverage": 0.0, "height_coverage": 0.0, "score": 0.0}
+
+    bins = np.arange(-0.35, 0.35 + bin_size, bin_size)
+    hist, edges = np.histogram(vp_sub, bins=bins)
+    centers = 0.5 * (edges[:-1] + edges[1:])
+    peaks, _ = find_peaks(np.pad(hist, 1), distance=int(0.08 / bin_size), height=max(4, int(0.04 * len(vp_sub))))
+    peaks = peaks - 1
+    peaks = peaks[(peaks >= 0) & (peaks < len(centers))]
+
+    both_faces = False
+    mu_a_init = float(centers[peaks[0]]) if len(peaks) >= 1 else float(np.median(vp_sub))
+    mu_b_init = None
+    if len(peaks) >= 2:
+        sorted_p = sorted(peaks, key=lambda p: hist[p], reverse=True)
+        mu_a_init = float(centers[sorted_p[0]])
+        for cand in sorted_p[1:]:
+            if 0.08 <= abs(centers[cand] - mu_a_init) <= 0.45:
+                mu_b_init = float(centers[cand])
+                both_faces = True
+                break
+
+    # Fit in short sections along the wall and combine robustly via median
+    n_sec = max(1, int(math.ceil(vl / section_len)))
+    sec_mu1, sec_mu2, sec_sig, sec_pic = [], [], [], []
+    for s in range(n_sec):
+        u0 = s * (vl / n_sec)
+        u1 = (s + 1) * (vl / n_sec)
+        sm = (up_sub >= u0) & (up_sub <= u1)
+        if int(np.sum(sm)) < 15:
+            continue
+        vs = vp_sub[sm]
+        if both_faces and mu_b_init is not None:
+            m1, m2, sig, pic = _fit_1d_em_two_gauss_uniform(vs, mu_a_init, mu_b_init)
+            sec_mu1.append(min(m1, m2))
+            sec_mu2.append(max(m1, m2))
+            sec_sig.append(sig)
+            sec_pic.append(pic)
+        else:
+            m1, sig, pic = _fit_1d_em_one_gauss_uniform(vs, mu_a_init)
+            sec_mu1.append(m1)
+            sec_sig.append(sig)
+            sec_pic.append(pic)
+
+    if not sec_sig:
+        if both_faces and mu_b_init is not None:
+            m1, m2, sig, pic = _fit_1d_em_two_gauss_uniform(vp_sub, mu_a_init, mu_b_init)
+            sec_mu1, sec_mu2, sec_sig, sec_pic = [min(m1, m2)], [max(m1, m2)], [sig], [pic]
+        else:
+            m1, sig, pic = _fit_1d_em_one_gauss_uniform(vp_sub, mu_a_init)
+            sec_mu1, sec_sig, sec_pic = [m1], [sig], [pic]
+
+    mu1_med = float(np.median(sec_mu1))
+    sig_med = float(np.median(sec_sig))
+    pic_med = float(np.median(sec_pic))
+    face_noise_mm = round(sig_med * 1000.0, 2)
+
+    # Length and height coverage
+    len_bins = max(1, int(math.ceil(vl / 0.25)))
+    len_occ = np.histogram(up_sub, bins=len_bins, range=(0.0, vl))[0] > 0
+    len_cov = float(np.mean(len_occ))
+
+    h_tot = max(wall.unconnected_height, 1.0)
+    h_bins = max(1, int(math.ceil(h_tot / 0.25)))
+    h_occ = np.histogram(zp_sub, bins=h_bins, range=(0.0, h_tot))[0] > 0
+    h_cov = float(np.mean(h_occ))
+
+    score = (
+        0.35 * max(0.0, 1.0 - face_noise_mm / 15.0)
+        + 0.25 * max(0.0, 1.0 - pic_med)
+        + 0.20 * len_cov
+        + 0.20 * h_cov
+    )
+    score = round(max(0.0, min(1.0, score)), 3)
+
+    out: Dict[str, Any] = {
+        "both_faces_visible": both_faces,
+        "face_noise_mm": face_noise_mm,
+        "clutter_share": round(pic_med, 3),
+        "length_coverage": round(len_cov, 3),
+        "height_coverage": round(h_cov, 3),
+        "score": score,
+    }
+    if both_faces and sec_mu2:
+        mu2_med = float(np.median(sec_mu2))
+        out["v_mid"] = 0.5 * (mu1_med + mu2_med)
+        out["thickness"] = abs(mu2_med - mu1_med)
+    else:
+        out["v_mid"] = mu1_med
+    return out
