@@ -83,10 +83,45 @@ def evaluate_wall_deviations(
     v_wall = np.abs(v_proj[wall_mask])
     surface_deviations = np.abs(v_wall - half_t)
 
+    # Distance-independent clutter exclusion:
+    # 1. Exclude junction zones (0.35m from ends)
+    u_junc = min(0.35, line_len * 0.15)
+    junc_mask = (u_proj[wall_mask] >= u_junc) & (u_proj[wall_mask] <= line_len - u_junc)
+
+    # 2. Vertical continuity per 0.25m u-column (z_span >= 0.40 * story_height)
+    sel_pts = vert_pts[wall_mask]
+    u_sel = u_proj[wall_mask]
+    col_bins = np.floor(u_sel / 0.25).astype(np.int64)
+    cont_mask = np.zeros(len(sel_pts), dtype=bool)
+    min_z_span = 0.40 * max(wall.unconnected_height, 1.0)
+    for cb in np.unique(col_bins):
+        cm = col_bins == cb
+        if int(np.sum(cm)) >= 2 and float(np.max(sel_pts[cm, 2]) - np.min(sel_pts[cm, 2])) >= min_z_span:
+            cont_mask[cm] = True
+
+    clean_mask = junc_mask & cont_mask
+    if int(np.sum(clean_mask)) >= 10:
+        clean_dev = surface_deviations[clean_mask]
+        clean_rmse = round(float(np.sqrt(np.mean(clean_dev ** 2))), 4)
+        clean_p95 = round(float(np.percentile(clean_dev, 95)), 4)
+        excluded_pct = round((1.0 - float(np.mean(clean_mask))) * 100.0, 1)
+    else:
+        clean_rmse = round(float(np.sqrt(np.mean(surface_deviations ** 2))), 4)
+        clean_p95 = round(float(np.percentile(surface_deviations, 95)), 4)
+        excluded_pct = 0.0
+
+    # Surface coverage (% of 0.25m u-bins with at least 1 clean point)
+    n_ubins = max(1, int(np.ceil(line_len / 0.25)))
+    cov_pct = round(float(np.mean(np.histogram(u_sel[clean_mask], bins=n_ubins, range=(0.0, line_len))[0] > 0)) * 100.0, 1) if np.any(clean_mask) else 0.0
+
     return {
         "meanDeviation": round(float(np.mean(surface_deviations)), 4),
         "medianDeviation": round(float(np.median(surface_deviations)), 4),
         "p95Deviation": round(float(np.percentile(surface_deviations, 95)), 4),
         "rmse": round(float(np.sqrt(np.mean(surface_deviations ** 2))), 4),
         "sampleCount": int(len(surface_deviations)),
+        "cleanRmse": clean_rmse,
+        "cleanP95": clean_p95,
+        "excludedPct": excluded_pct,
+        "surfaceCoveragePct": cov_pct,
     }
