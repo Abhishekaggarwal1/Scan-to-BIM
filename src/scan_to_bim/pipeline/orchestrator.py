@@ -22,6 +22,7 @@ from scan_to_bim.recognition.architectural.walls_phase1 import (
     snap_l_and_t_junctions,
     validate_wall_face_measurements,
 )
+from scan_to_bim.recognition.architectural.auto_refine import auto_refine_walls
 from scan_to_bim.recognition.architectural.openings import detect_openings
 from scan_to_bim.recognition.architectural.floors import extract_floors
 from scan_to_bim.recognition.architectural.ceilings import extract_ceilings
@@ -90,6 +91,12 @@ def extract_phase1_walls(points: np.ndarray, levels: List[Level]) -> List[Wall]:
             story_points,
             bin_size=0.005,
             snap_junctions_after_fit=False,
+        )
+        walls, _ = auto_refine_walls(
+            walls,
+            story_points,
+            story_levels,
+            max_corner_dist=0.45,
         )
         walls, _, _ = snap_l_and_t_junctions(walls, max_dist=0.45)
         validate_wall_face_measurements(walls, story_points, bin_size=0.005)
