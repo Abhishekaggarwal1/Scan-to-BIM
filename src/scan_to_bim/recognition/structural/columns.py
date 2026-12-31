@@ -57,8 +57,14 @@ def extract_columns(
         if label == -1:
             continue
 
-        c_pts_xy = xy[labels == label]
+        c_pts = band_pts[labels == label]
+        c_pts_xy = c_pts[:, :2]
         if len(c_pts_xy) < min_points_per_column:
+            continue
+
+        # Require near full-height support within the band
+        z_span = float(np.max(c_pts[:, 2]) - np.min(c_pts[:, 2]))
+        if z_span < 0.65 * (z_max_band - z_min_band):
             continue
 
         # Compute bounding dimensions via PCA
@@ -82,7 +88,7 @@ def extract_columns(
             continue
         aspect_ratio = dim1 / dim2
 
-        if aspect_ratio <= 2.5 and min_column_cross_section <= dim1 <= max_column_cross_section:
+        if aspect_ratio <= 2.0 and min_column_cross_section <= dim1 <= max_column_cross_section:
             # Check for circular vs rectangular profile
             radii = np.linalg.norm(centered, axis=1)
             mean_r = float(np.mean(radii))

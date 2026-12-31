@@ -206,6 +206,56 @@ def extract_walls(
     return all_walls
 
 
+def _filter_vertical_wall_points(
+    story_pts: np.ndarray,
+    base_z: float,
+    top_z: float,
+    cell_size: float = 0.25,
+) -> np.ndarray:
+    """Keeps only vertical surfaces with sufficient height coverage to remove furniture and clutter."""
+    story_height = max(top_z - base_z, 1.0)
+    z_mask = (story_pts[:, 2] >= base_z + 0.15) & (story_pts[:, 2] <= top_z - 0.15)
+    pts = story_pts[z_mask]
+    if len(pts) < 50:
+        return pts
+
+    # 1. Normal filtering if enough points (keep |nz| <= 0.35)
+    try:
+        import open3d as o3d
+        pcd = o3d.geometry.PointCloud()
+        pcd.points = o3d.utility.Vector3dVector(pts)
+        pcd.estimate_normals(
+            search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.15, max_nn=15)
+        )
+        normals = np.asarray(pcd.normals)
+        vert_mask = np.abs(normals[:, 2]) <= 0.35
+        if int(np.sum(vert_mask)) >= 50:
+            pts = pts[vert_mask]
+    except Exception:
+        pass
+
+    # 2. Height coverage filter per 2D cell
+    xy = pts[:, :2]
+    ix = np.floor(xy[:, 0] / cell_size).astype(np.int64)
+    iy = np.floor(xy[:, 1] / cell_size).astype(np.int64)
+    keys = ix * 1_000_003 + iy
+    order = np.argsort(keys)
+    keys_sorted = keys[order]
+    z_sorted = pts[order, 2]
+
+    _, start_idx, counts = np.unique(keys_sorted, return_index=True, return_counts=True)
+    min_span = min(0.80, 0.35 * story_height)
+    keep = np.zeros(len(pts), dtype=bool)
+    for s, c in zip(start_idx, counts):
+        if c < 2:
+            continue
+        z_slice = z_sorted[s : s + c]
+        if float(np.max(z_slice) - np.min(z_slice)) >= min_span:
+            keep[order[s : s + c]] = True
+
+    return pts[keep] if int(np.sum(keep)) >= 30 else pts
+
+
 def _extract_walls_for_story(
     points: np.ndarray,
     base_level: Level,
@@ -226,6 +276,10 @@ def _extract_walls_for_story(
     vertical_mask = (points[:, 2] >= base_z + z_clearance) & (points[:, 2] <= top_z - z_clearance)
     candidate_pts = points[vertical_mask]
 
+    if len(candidate_pts) < min_points_per_wall:
+        return [], start_wall_counter
+
+    candidate_pts = _filter_vertical_wall_points(candidate_pts, base_z, top_z)
     if len(candidate_pts) < min_points_per_wall:
         return [], start_wall_counter
 
@@ -447,6 +501,6 @@ def _extract_walls_for_story(
         wall_counter += 1
 
     # Step 4: Snap linear wall intersections
-    linear_walls = snap_wall_intersections(paired_walls)
+    linear_walls = snap_wall_intersections(paired_walls, snap_tolerance=0.35)
 
     return linear_walls + curved_walls, wall_counter

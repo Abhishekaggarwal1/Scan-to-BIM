@@ -398,6 +398,21 @@ class ScanToBimStudioApp:
         )
         thread.start()
 
+    def _set_progress(self, pct: float, stage_text: str):
+        pct_clamped = max(0.0, min(100.0, pct))
+        eta_str = ""
+        if 0.0 < pct_clamped < 100.0 and hasattr(self, "start_time"):
+            elapsed = max(0.0, time.perf_counter() - self.start_time)
+            eta_sec = int(round(elapsed * (100.0 - pct_clamped) / pct_clamped))
+            mins, secs = divmod(eta_sec, 60)
+            eta_str = f" | ETA ~{mins}m {secs:02d}s" if mins > 0 else f" | ETA ~{secs}s"
+        elif pct_clamped >= 100.0:
+            eta_str = " | Done"
+
+        label = f"{int(round(pct_clamped))}%{eta_str} — {stage_text}"
+        self.root.after(0, lambda v=pct_clamped: self.progress_bar.config(value=v))
+        self.root.after(0, lambda t=label: self.lbl_progress.config(text=t))
+
     def _worker_pipeline(
         self,
         is_synthetic: bool,
@@ -409,8 +424,7 @@ class ScanToBimStudioApp:
         try:
             # Stage 1: Ingestion
             self.log_queue.put(("[STAGE] Stage 1/6: Point cloud ingestion...", "STAGE"))
-            self.root.after(0, lambda: self.progress_bar.config(value=15))
-            self.root.after(0, lambda: self.lbl_progress.config(text="Ingesting 3D point cloud..."))
+            self._set_progress(15, "Ingesting 3D point cloud...")
 
             if is_synthetic:
                 self.log_queue.put(("[INFO] Generating calibrated synthetic building point cloud...", "INFO"))
@@ -434,14 +448,12 @@ class ScanToBimStudioApp:
             self.log_queue.put((f"[INFO] Successfully ingested {n_pts:,} points from {source_name}", "INFO"))
 
             # Stage 2: Geometric Preprocessing & Downsampling
-            self.root.after(0, lambda: self.progress_bar.config(value=35))
-            self.root.after(0, lambda: self.lbl_progress.config(text="Voxel downsampling & noise cleaning..."))
+            self._set_progress(35, "Voxel downsampling & noise cleaning...")
             self.log_queue.put((f"[STAGE] Stage 2/6: Voxel downsampling (res: {voxel_size*100:.1f} cm) & SOR cleaning...", "STAGE"))
 
             # Execute pipeline
             t_process_start = time.perf_counter()
-            self.root.after(0, lambda: self.progress_bar.config(value=60))
-            self.root.after(0, lambda: self.lbl_progress.config(text="Extracting architectural & structural BIM elements..."))
+            self._set_progress(60, "Extracting architectural & structural BIM elements...")
             self.log_queue.put(("[STAGE] Stage 3/6: Architectural element reconstruction (Levels, Walls, Slabs, Rooms)...", "STAGE"))
 
             model, quality = process_point_cloud(
@@ -455,8 +467,7 @@ class ScanToBimStudioApp:
             throughput = n_pts / t_elapsed if t_elapsed > 0 else 0
 
             # Stage 4: Quality Reporting & Export
-            self.root.after(0, lambda: self.progress_bar.config(value=85))
-            self.root.after(0, lambda: self.lbl_progress.config(text="Exporting ScanToBimModel.json & QualityReport.json..."))
+            self._set_progress(85, "Exporting ScanToBimModel.json & QualityReport.json...")
 
             out_json = output_dir / "ScanToBimModel.json"
             rep_json = output_dir / "QualityReport.json"
