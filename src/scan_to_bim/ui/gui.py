@@ -111,7 +111,13 @@ class ScanToBimStudioApp:
 
         self.var_curved = tk.BooleanVar(value=False)
         self.chk_curved = ttk.Checkbutton(params_frame, text="Detect Curved (Circular Arc) Walls", variable=self.var_curved)
+        self.chk_curved.config(state=tk.DISABLED, text="Curved Walls (not available in Phase 1)")
         self.chk_curved.pack(side=tk.LEFT, padx=(0, 15))
+
+        self.var_export_ifc = tk.BooleanVar(value=False)
+        ttk.Checkbutton(params_frame, text="Export IFC4", variable=self.var_export_ifc).pack(
+            side=tk.LEFT, padx=(0, 15)
+        )
 
         ttk.Label(params_frame, text="Output Directory:").pack(side=tk.LEFT, padx=(0, 4))
         self.entry_output_dir = ttk.Entry(params_frame, width=25)
@@ -245,7 +251,7 @@ class ScanToBimStudioApp:
         self.tree_walls.heading("type", text="Type")
         self.tree_walls.heading("length", text="Length (m)")
         self.tree_walls.heading("thickness", text="Thickness (m)")
-        self.tree_walls.heading("measured", text="Dual-Face Measured?")
+        self.tree_walls.heading("measured", text="Measurement status")
         self.tree_walls.heading("rmse", text="Surface RMSE (mm)")
         self.tree_walls.heading("samples", text="Point Samples")
         self.tree_walls.heading("confidence", text="Confidence")
@@ -261,6 +267,8 @@ class ScanToBimStudioApp:
 
         tree_scroll = ttk.Scrollbar(table_frame, orient=tk.VERTICAL, command=self.tree_walls.yview)
         self.tree_walls.configure(yscroll=tree_scroll.set)
+        self.tree_walls.tag_configure("validated", foreground="#2e7d32")
+        self.tree_walls.tag_configure("unverified", foreground="#b26a00")
         self.tree_walls.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
 
@@ -383,6 +391,7 @@ class ScanToBimStudioApp:
             voxel_size = 0.05
 
         detect_curved = self.var_curved.get()
+        export_ifc = self.var_export_ifc.get()
 
         self.is_processing = True
         self.btn_run.config(state=tk.DISABLED)
@@ -393,7 +402,7 @@ class ScanToBimStudioApp:
         # Run pipeline in a background thread
         thread = threading.Thread(
             target=self._worker_pipeline,
-            args=(is_synth, input_path, out_dir, voxel_size, detect_curved),
+            args=(is_synth, input_path, out_dir, voxel_size, detect_curved, export_ifc),
             daemon=True,
         )
         thread.start()
@@ -420,6 +429,7 @@ class ScanToBimStudioApp:
         output_dir: Path,
         voxel_size: float,
         detect_curved: bool,
+        export_ifc: bool,
     ):
         try:
             # Stage 1: Ingestion
@@ -474,9 +484,20 @@ class ScanToBimStudioApp:
 
             export_model_to_json(model, out_json)
             save_quality_report_json(quality, rep_json)
+            ifc_path = None
+            if export_ifc:
+                try:
+                    from scan_to_bim.bim.ifc_export import export_model_to_ifc
+                except ImportError as ex:
+                    raise RuntimeError(
+                        "IFC export requires the optional 'ifc' dependencies."
+                    ) from ex
+                ifc_path = export_model_to_ifc(model, output_dir / "ScanToBimModel.ifc")
 
             self.log_queue.put((f"[SUCCESS] Exported native BIM exchange JSON -> {out_json}", "SUCCESS"))
             self.log_queue.put((f"[SUCCESS] Exported verification report -> {rep_json}", "SUCCESS"))
+            if ifc_path is not None:
+                self.log_queue.put((f"[SUCCESS] Exported IFC4 model -> {ifc_path}", "SUCCESS"))
             self.log_queue.put((f"[QUALITY] Overall Grade: {quality.overall_quality_grade}", "QUALITY"))
             self.log_queue.put((f"[QUALITY] Mean Wall RMSE: {quality.mean_wall_rmse_mm:.2f} mm | P95: {quality.p95_wall_rmse_mm:.2f} mm", "QUALITY"))
             self.log_queue.put((f"[PERF] Throughput: {throughput:,.0f} points/second | Total Time: {t_elapsed:.2f}s", "INFO"))
@@ -539,11 +560,12 @@ class ScanToBimStudioApp:
                         geom_type,
                         f"{length:.2f}",
                         f"{w.thickness:.3f}",
-                        "Yes (Dual-Face)" if prov.thickness_measured else "Nominal (Single)",
+                        prov.measurement_status,
                         f"{prov.point_to_surface_deviation_rmse * 1000.0:.1f}",
                         prov.sample_points_count,
                         f"{prov.confidence:.0%}",
-                    )
+                    ),
+                    tags=(prov.measurement_status,),
                 )
 
             # Draw 2D floorplan preview
@@ -604,18 +626,35 @@ class ScanToBimStudioApp:
         for w in model.walls:
             x1, y1 = to_canvas(w.centerline.start_point[0], w.centerline.start_point[1])
             x2, y2 = to_canvas(w.centerline.end_point[0], w.centerline.end_point[1])
+            color = "#3fb950" if w.provenance.thickness_measured else "#d29922"
 
             geom = getattr(w.centerline, "geometry_type", "Line")
             if geom == "Arc" and w.centerline.mid_point:
                 xm, ym = to_canvas(w.centerline.mid_point[0], w.centerline.mid_point[1])
-                # Draw arc curve representation
-                self.canvas_preview.create_line(x1, y1, xm, ym, x2, y2, fill="#00d8d6", width=4, smooth=True)
+                self.canvas_preview.create_line(x1, y1, xm, ym, x2, y2, fill=color, width=4, smooth=True)
             else:
-                self.canvas_preview.create_line(x1, y1, x2, y2, fill="#00a8ff", width=4)
+                self.canvas_preview.create_line(x1, y1, x2, y2, fill=color, width=4)
 
             # End points
             self.canvas_preview.create_oval(x1 - 3, y1 - 3, x1 + 3, y1 + 3, fill="#fbc531", outline="")
             self.canvas_preview.create_oval(x2 - 3, y2 - 3, x2 + 3, y2 + 3, fill="#fbc531", outline="")
+
+        self.canvas_preview.create_text(
+            padding,
+            20,
+            anchor=tk.W,
+            text="Validated",
+            fill="#3fb950",
+            font=("Segoe UI", 9, "bold"),
+        )
+        self.canvas_preview.create_text(
+            padding + 90,
+            20,
+            anchor=tk.W,
+            text="Unverified",
+            fill="#d29922",
+            font=("Segoe UI", 9, "bold"),
+        )
 
         # Draw Rooms
         for rm in model.rooms:

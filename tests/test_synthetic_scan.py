@@ -17,7 +17,7 @@ from scan_to_bim.recognition.architectural.floors import extract_floors
 from scan_to_bim.recognition.architectural.ceilings import extract_ceilings
 from scan_to_bim.recognition.structural.columns import extract_columns
 from scan_to_bim.quality.reports import generate_quality_report
-from scan_to_bim.pipeline.orchestrator import process_point_cloud
+from scan_to_bim.pipeline.orchestrator import extract_phase1_walls, process_point_cloud
 from scan_to_bim.bim.json_export import export_model_to_json
 
 
@@ -126,7 +126,7 @@ def test_room_and_space_detection():
     )
     points, _ = generate_synthetic_building(cfg)
     levels = detect_levels(points)
-    walls = extract_walls(points, levels, min_wall_length=1.5)
+    walls = extract_phase1_walls(points, levels)
     rooms = extract_rooms_from_walls(walls, levels)
 
     assert len(rooms) >= 1

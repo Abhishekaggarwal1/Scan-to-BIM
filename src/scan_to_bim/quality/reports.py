@@ -56,6 +56,7 @@ def generate_quality_report(
 
         wall_reports.append({
             "wallId": wall.id,
+            "measurementStatus": wall.provenance.measurement_status,
             "length": round(float(np.linalg.norm(np.array(wall.centerline.end_point) - np.array(wall.centerline.start_point))), 3),
             "thickness": wall.thickness,
             "rmseMm": round(rmse_mm, 2),

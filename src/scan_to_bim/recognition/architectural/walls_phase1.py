@@ -38,14 +38,80 @@ def extract_walls_phase1(
     gap_split_m: float = 0.30,
     mask_output_path: Optional[str | Path] = None,
 ) -> Phase1Result:
-    """Extracts walls using normal-filtered height coverage, dominant directions, and gap splitting."""
-    if len(points) < min_points_per_wall or len(levels) < 1:
+    """Extracts walls from each storey using normal-filtered height coverage and gap splitting."""
+    if len(points) < min_points_per_wall or not levels:
         return Phase1Result([], [], [], 0, 0, 0)
 
-    base_level = levels[0]
-    top_level = levels[1] if len(levels) > 1 else None
+    storeys = list(zip(levels[:-1], levels[1:])) if len(levels) > 1 else [(levels[0], None)]
+    walls: List[Wall] = []
+    angled_walls: List[Wall] = []
+    dominant_angles: List[float] = []
+    mask_cells_total = 0
+    mask_cells_kept = 0
+    opening_candidates = 0
+    wall_counter = 1
+    angled_counter = 1
+
+    for base_level, top_level in storeys:
+        story_mask_path = mask_output_path
+        if mask_output_path is not None and len(storeys) > 1:
+            mask_path = Path(mask_output_path)
+            story_mask_path = mask_path.with_name(
+                f"{mask_path.stem}_{base_level.id}{mask_path.suffix}"
+            )
+        result = _extract_walls_phase1_single_storey(
+            points,
+            base_level,
+            top_level,
+            coverage_ratio=coverage_ratio,
+            cell_size=cell_size,
+            min_wall_length=min_wall_length,
+            min_points_per_wall=min_points_per_wall,
+            gap_split_m=gap_split_m,
+            mask_output_path=story_mask_path,
+        )
+        for wall in result.walls:
+            wall.id = f"wall-{wall_counter:03d}"
+            wall_counter += 1
+        for wall in result.angled_walls:
+            wall.id = f"angled-{angled_counter:03d}"
+            angled_counter += 1
+        walls.extend(result.walls)
+        angled_walls.extend(result.angled_walls)
+        for angle in result.dominant_angles_deg:
+            if angle not in dominant_angles:
+                dominant_angles.append(angle)
+        mask_cells_total += result.mask_cells_total
+        mask_cells_kept += result.mask_cells_kept
+        opening_candidates += result.opening_candidates
+
+    return Phase1Result(
+        walls=walls,
+        angled_walls=angled_walls,
+        dominant_angles_deg=dominant_angles,
+        mask_cells_total=mask_cells_total,
+        mask_cells_kept=mask_cells_kept,
+        opening_candidates=opening_candidates,
+    )
+
+
+def _extract_walls_phase1_single_storey(
+    points: np.ndarray,
+    base_level: Level,
+    top_level: Optional[Level],
+    coverage_ratio: float,
+    cell_size: float,
+    min_wall_length: float,
+    min_points_per_wall: int,
+    gap_split_m: float,
+    mask_output_path: Optional[str | Path],
+) -> Phase1Result:
+    """Extracts walls from one storey."""
+    if len(points) < min_points_per_wall:
+        return Phase1Result([], [], [], 0, 0, 0)
+
     base_z = base_level.elevation
-    top_z = top_level.elevation if top_level else (base_z + 3.0)
+    top_z = top_level.elevation if top_level is not None else (base_z + 3.0)
     story_height = max(top_z - base_z, 1.0)
 
     z_mask = (points[:, 2] >= base_z + 0.15) & (points[:, 2] <= top_z - 0.15)
@@ -162,14 +228,22 @@ def extract_walls_phase1(
             for seg in segments:
                 if len(seg) < min_points_per_wall:
                     continue
-                seg_u = pts_kept[seg, :2] @ u_vec
+                seg_xy = pts_kept[seg, :2]
+                seg_center = np.mean(seg_xy, axis=0)
+                centered_seg = seg_xy - seg_center
+                _, seg_eigvecs = np.linalg.eigh(centered_seg.T @ centered_seg)
+                seg_u_vec = seg_eigvecs[:, 1]
+                if float(np.dot(seg_u_vec, u_vec)) < 0.0:
+                    seg_u_vec = -seg_u_vec
+                seg_n_vec = np.array([-seg_u_vec[1], seg_u_vec[0]])
+                seg_u = centered_seg @ seg_u_vec
                 seg_len = float(np.max(seg_u) - np.min(seg_u))
                 if seg_len < min_wall_length:
                     continue
 
-                p_start_2d = float(np.min(seg_u)) * u_vec + d_center * n_vec
-                p_end_2d = float(np.max(seg_u)) * u_vec + d_center * n_vec
-                rmse = float(np.sqrt(np.mean((pts_kept[seg, :2] @ n_vec - d_center) ** 2)))
+                p_start_2d = seg_center + float(np.min(seg_u)) * seg_u_vec
+                p_end_2d = seg_center + float(np.max(seg_u)) * seg_u_vec
+                rmse = float(np.sqrt(np.mean((centered_seg @ seg_n_vec) ** 2)))
                 conf = round(max(0.10, min(0.99, 0.95 * min(1.0, len(seg) / 100.0) * math.exp(-rmse / 0.05))), 3)
 
                 walls.append(
@@ -281,11 +355,14 @@ def refine_walls_phase1b(
     levels: List[Level],
     max_snap_dist: float = 0.25,
     min_stub_len: float = 0.40,
+    remove_overlaps: bool = True,
+    snap_junctions_after_refine: bool = True,
 ) -> Phase1Result:
     """Refines Phase 1 walls: merges collinear pieces across door/window gaps, pairs faces, snaps L/T junctions, and filters stubs."""
     from scan_to_bim.geometry.intersections import snap_wall_intersections
 
-    base_z = levels[0].elevation if levels else 0.0
+    default_base_z = levels[0].elevation if levels else 0.0
+    level_elevations = {level.id: level.elevation for level in levels}
     walls = list(res.walls)
 
     # 1. Group collinear walls and merge across door/window gaps
@@ -298,6 +375,7 @@ def refine_walls_phase1b(
         if used[i]:
             continue
         used[i] = True
+        base_z = level_elevations.get(w1.base_level_id, default_base_z)
         p1_s = np.array(w1.centerline.start_point[:2])
         p1_e = np.array(w1.centerline.end_point[:2])
         v1 = p1_e - p1_s
@@ -312,6 +390,8 @@ def refine_walls_phase1b(
             if used[j]:
                 continue
             w2 = walls[j]
+            if w2.base_level_id != w1.base_level_id:
+                continue
             p2_s = np.array(w2.centerline.start_point[:2])
             p2_e = np.array(w2.centerline.end_point[:2])
             v2 = p2_e - p2_s
@@ -410,6 +490,8 @@ def refine_walls_phase1b(
             if p_used[j]:
                 continue
             w2 = merged[j]
+            if w2.base_level_id != w1.base_level_id:
+                continue
             p2_s = np.array(w2.centerline.start_point[:2])
             p2_e = np.array(w2.centerline.end_point[:2])
             v2 = p2_e - p2_s
@@ -443,9 +525,13 @@ def refine_walls_phase1b(
             single_face.append(w1)
 
     # 3. Remove overlapping walls, infer single-face thickness, snap L/T junctions, and filter stubs
-    deduped = remove_overlapping_walls(paired + single_face)
+    deduped = paired + single_face
+    if remove_overlaps:
+        deduped = remove_overlapping_walls(deduped)
     _infer_single_face_thickness(deduped)
-    all_dom, _, _ = snap_l_and_t_junctions(deduped, max_dist=max_snap_dist)
+    all_dom = deduped
+    if snap_junctions_after_refine:
+        all_dom, _, _ = snap_l_and_t_junctions(deduped, max_dist=max_snap_dist)
     kept_paired: List[Wall] = []
     kept_single: List[Wall] = []
     stubs: List[Wall] = []
@@ -605,6 +691,8 @@ def _infer_single_face_thickness(walls: List[Wall]) -> None:
         u1 = v1 / l1
         n1 = np.array([-u1[1], u1[0]])
         for mw in measured:
+            if mw.base_level_id != w.base_level_id:
+                continue
             p2_s = np.array(mw.centerline.start_point[:2])
             p2_e = np.array(mw.centerline.end_point[:2])
             v2 = p2_e - p2_s
@@ -623,6 +711,8 @@ def _count_free_ends(walls: List[Wall], tol: float = 0.10) -> int:
             connected = False
             for j, ow in enumerate(walls):
                 if i == j:
+                    continue
+                if ow.base_level_id != w.base_level_id:
                     continue
                 a = np.array(ow.centerline.start_point[:2])
                 b = np.array(ow.centerline.end_point[:2])
@@ -661,6 +751,8 @@ def snap_l_and_t_junctions(walls: List[Wall], max_dist: float = 0.45) -> Tuple[L
                 if i == j:
                     continue
                 w2 = walls[j]
+                if w2.base_level_id != w1.base_level_id:
+                    continue
                 p2_s = np.array(w2.centerline.start_point[:2])
                 p2_e = np.array(w2.centerline.end_point[:2])
                 inter = line_intersection_2d(p1_s, p1_e, p2_s, p2_e, extend=True)
@@ -791,10 +883,41 @@ def _find_continuous_face_peaks(
     return first_face, second_face
 
 
+def validate_wall_face_measurements(
+    walls: List[Wall],
+    points: np.ndarray,
+    bin_size: float = 0.005,
+) -> int:
+    """Downgrades measured walls whose current, post-snap point data no longer validates."""
+    invalidated = 0
+    for wall in walls:
+        if not wall.provenance.thickness_measured:
+            continue
+        p0 = np.array(wall.centerline.start_point[:2], dtype=float)
+        p1 = np.array(wall.centerline.end_point[:2], dtype=float)
+        v = p1 - p0
+        length = float(np.linalg.norm(v))
+        if length < 1e-4:
+            wall.provenance.thickness_measured = False
+            invalidated += 1
+            continue
+        u = v / length
+        n = np.array([-u[1], u[0]])
+        rel = points[:, :2] - p0
+        up = rel @ u
+        vp = rel @ n
+        mask = (up >= 0.05) & (up <= length - 0.05) & (np.abs(vp) <= 0.35)
+        if _find_continuous_face_peaks(up[mask], vp[mask], length, bin_size) is None:
+            wall.provenance.thickness_measured = False
+            invalidated += 1
+    return invalidated
+
+
 def refit_wall_faces_from_points(
     walls: List[Wall],
     points: np.ndarray,
     bin_size: float = 0.005,
+    snap_junctions_after_fit: bool = True,
 ) -> Tuple[List[Wall], int, float]:
     """Refits each wall's faces from raw points using 5mm bins, peak finding, and robust line fit.
 
@@ -847,28 +970,8 @@ def refit_wall_faces_from_points(
         w.provenance.thickness_measured = True
         w.provenance.point_to_surface_deviation_rmse = round(err_mm / 1000.0, 4)
 
-    # Restore endpoint junctions after face fitting. Intersections
-    # lie on each fitted centerline, limiting any face displacement to the snap tolerance.
-    snap_l_and_t_junctions(walls)
-    for w in walls:
-        if not w.provenance.thickness_measured:
-            continue
-        p0 = np.array(w.centerline.start_point[:2], dtype=float)
-        p1 = np.array(w.centerline.end_point[:2], dtype=float)
-        v = p1 - p0
-        vl = float(np.linalg.norm(v))
-        if vl < 1e-4:
-            w.provenance.thickness_measured = False
-            cluttered += 1
-            continue
-        u = v / vl
-        n = np.array([-u[1], u[0]])
-        rel = points[:, :2] - p0
-        up = rel @ u
-        vp = rel @ n
-        mask = (up >= 0.05) & (up <= vl - 0.05) & (np.abs(vp) <= 0.35)
-        if _find_continuous_face_peaks(up[mask], vp[mask], vl, bin_size) is None:
-            w.provenance.thickness_measured = False
-            cluttered += 1
+    if snap_junctions_after_fit:
+        snap_l_and_t_junctions(walls)
+    cluttered += validate_wall_face_measurements(walls, points, bin_size)
     mean_err = float(np.mean(face_errors_mm)) if face_errors_mm else 0.0
     return walls, cluttered, round(mean_err, 2)
