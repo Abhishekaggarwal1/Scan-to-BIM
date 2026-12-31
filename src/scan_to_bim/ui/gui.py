@@ -503,6 +503,11 @@ class ScanToBimStudioApp:
             self.log_queue.put((f"[SUCCESS] Exported verification report -> {rep_json}", "SUCCESS"))
             if ifc_path is not None:
                 self.log_queue.put((f"[SUCCESS] Exported IFC4 model -> {ifc_path}", "SUCCESS"))
+            from scan_to_bim.bim.deliverables import export_quantity_schedule_csv, export_floorplan_dxf
+            csv_path = export_quantity_schedule_csv(model, output_dir / "Quantities.csv")
+            dxf_path = export_floorplan_dxf(model, output_dir / "Floorplan.dxf")
+            self.log_queue.put((f"[SUCCESS] Exported quantity schedule -> {csv_path}", "SUCCESS"))
+            self.log_queue.put((f"[SUCCESS] Exported 2D DXF floorplan -> {dxf_path}", "SUCCESS"))
             self.log_queue.put((f"[QUALITY] Overall Grade: {quality.overall_quality_grade}", "QUALITY"))
             self.log_queue.put((f"[QUALITY] Mean Wall RMSE: {quality.mean_wall_rmse_mm:.2f} mm | P95: {quality.p95_wall_rmse_mm:.2f} mm", "QUALITY"))
             self.log_queue.put((f"[PERF] Throughput: {throughput:,.0f} points/second | Total Time: {t_elapsed:.2f}s", "INFO"))

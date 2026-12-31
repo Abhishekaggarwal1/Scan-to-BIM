@@ -228,6 +228,8 @@ def main(argv=None):
     parser.add_argument("--voxel-size", type=float, default=0.05, help="Voxel downsample size in meters")
     parser.add_argument("--curved", action="store_true", help="Enable curved (circular arc) wall detection")
     parser.add_argument("--ifc-output", type=str, help="Optional IFC4 output path")
+    parser.add_argument("--csv-output", type=str, help="Optional quantity schedule CSV output path")
+    parser.add_argument("--dxf-output", type=str, help="Optional 2D DXF floorplan output path")
     parser.add_argument(
         "--from-stage",
         choices=["ingest", "preprocess", "levels", "detect", "measure"],
@@ -287,6 +289,12 @@ def main(argv=None):
         except ImportError as ex:
             parser.error(f"IFC export requires the optional 'ifc' dependencies: {ex}")
         ifc_file = export_model_to_ifc(model, Path(args.ifc_output))
+    if args.csv_output:
+        from scan_to_bim.bim.deliverables import export_quantity_schedule_csv
+        export_quantity_schedule_csv(model, Path(args.csv_output))
+    if args.dxf_output:
+        from scan_to_bim.bim.deliverables import export_floorplan_dxf
+        export_floorplan_dxf(model, Path(args.dxf_output))
 
     print(f"[SUCCESS] Reconstructed BIM model exported to: {out_file}")
     print(f"          - Levels detected:     {len(model.levels)}")
