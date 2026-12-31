@@ -1,6 +1,7 @@
 """End-to-end Scan-to-BIM pipeline orchestrator with full architectural and structural extraction."""
 
 import argparse
+import struct
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -118,6 +119,23 @@ def process_point_cloud(
     return model, quality_report
 
 
+def load_binary_points(filepath: str | Path) -> np.ndarray:
+    """Loads an Nx3 float64 point cloud from a .s2bpts binary file (in meters)."""
+    path = Path(filepath)
+    with open(path, "rb") as f:
+        magic = f.read(8)
+        if magic != b"S2BPTS01":
+            raise ValueError(f"Invalid binary point cloud header: {magic!r}")
+        count_bytes = f.read(8)
+        if len(count_bytes) < 8:
+            raise ValueError("Truncated binary point cloud header.")
+        (count,) = struct.unpack("<Q", count_bytes)
+        data = np.fromfile(f, dtype="<f8", count=count * 3)
+        if len(data) != count * 3:
+            raise ValueError(f"Expected {count * 3} float64 values, got {len(data)}.")
+    return data.reshape((count, 3))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Automated Scan-to-BIM Pipeline")
     parser.add_argument("--input", "-i", type=str, help="Path to input E57 point cloud")
@@ -145,6 +163,8 @@ def main(argv=None):
             points = reader.read_all_scans()
         elif in_path.suffix.lower() == ".npy":
             points = np.load(in_path)
+        elif in_path.suffix.lower() == ".s2bpts":
+            points = load_binary_points(in_path)
         else:
             print(f"[ERROR] Unsupported file extension: {in_path.suffix}", file=sys.stderr)
             return 1
