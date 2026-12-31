@@ -10,6 +10,7 @@ import numpy as np
 
 from scan_to_bim.bim.models import ScanToBimModel
 from scan_to_bim.quality.deviation import evaluate_wall_deviations
+from scan_to_bim.recognition.architectural.walls_phase1 import measure_wall_mixture
 
 
 @dataclass
@@ -37,6 +38,7 @@ def generate_quality_report(
 
     for wall in model.walls:
         metrics = evaluate_wall_deviations(wall, points)
+        mix = measure_wall_mixture(wall, points)
         sample_count = metrics["sampleCount"]
         if sample_count > 0:
             rmse_m = metrics["rmse"]
@@ -44,15 +46,20 @@ def generate_quality_report(
             rmse_list.append(rmse_mm)
             wall.provenance.point_to_surface_deviation_rmse = round(rmse_m, 4)
             wall.provenance.sample_points_count = sample_count
-            base_factor = 0.98 if wall.provenance.thickness_measured else 0.85
-            sample_factor = min(1.0, sample_count / 50.0)
-            wall_conf = round(max(0.10, min(0.99, base_factor * sample_factor * math.exp(-rmse_m / 0.05))), 3)
-            wall.provenance.confidence = wall_conf
+            mix_score = float(mix.get("score", 0.0))
+            if not wall.provenance.thickness_measured:
+                mix_score *= 0.85
+            # Penalize displaced walls whose median deviation from fitted faces is large
+            med_dev_m = float(metrics["medianDeviation"])
+            shift_penalty = math.exp(-max(0.0, med_dev_m - 0.02) / 0.08)
+            wall_score = round(max(0.10, min(0.99, mix_score * shift_penalty)), 3)
+            wall.provenance.confidence = wall_score
         else:
             unmatched_walls += 1
             rmse_mm = 0.0
             wall.provenance.sample_points_count = 0
-            wall.provenance.confidence = 0.10
+            wall_score = 0.10
+            wall.provenance.confidence = wall_score
 
         wall_reports.append({
             "wallId": wall.id,
@@ -62,8 +69,15 @@ def generate_quality_report(
             "rmseMm": round(rmse_mm, 2),
             "meanDevMm": round(metrics["meanDeviation"] * 1000.0, 2),
             "p95DevMm": round(metrics["p95Deviation"] * 1000.0, 2),
+            "faceNoiseMm": mix.get("face_noise_mm", 0.0),
+            "clutterShare": mix.get("clutter_share", 1.0),
+            "lengthCoverage": mix.get("length_coverage", 0.0),
+            "heightCoverage": mix.get("height_coverage", 0.0),
+            "bothFacesVisible": bool(mix.get("both_faces_visible", False)),
             "sampleCount": sample_count,
             "confidence": wall.provenance.confidence,
+            "score": wall_score,
+            "status": "validated" if wall.provenance.thickness_measured else "unverified",
         })
 
     # Detect duplicate walls on the same level with nearly identical centerlines

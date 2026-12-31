@@ -106,9 +106,10 @@ namespace ScanToBimRevit.Factories
                 if (commentsParam != null && !commentsParam.IsReadOnly)
                 {
                     var prov = wDto.Provenance;
+                    string statusTag = prov.ThicknessMeasured ? "validated" : "unverified";
                     commentsParam.Set(
-                        $"[Scan-to-BIM] ID: {wDto.Id} | MeasuredThick: {prov.ThicknessMeasured} | " +
-                        $"RMSE: {prov.PointToSurfaceDeviationRmse * 1000.0:F1}mm | Conf: {prov.Confidence:P0}"
+                        $"[Scan-to-BIM] ID: {wDto.Id} | Status: {statusTag} | MeasuredThick: {prov.ThicknessMeasured} | " +
+                        $"RMSE: {prov.PointToSurfaceDeviationRmse * 1000.0:F1}mm | Score: {prov.Confidence:P0}"
                     );
                 }
 

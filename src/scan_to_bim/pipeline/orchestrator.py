@@ -22,6 +22,8 @@ from scan_to_bim.recognition.architectural.walls_phase1 import (
     snap_l_and_t_junctions,
     validate_wall_face_measurements,
 )
+from scan_to_bim.recognition.architectural.auto_refine import auto_refine_walls
+from scan_to_bim.recognition.architectural.furniture import extract_furniture
 from scan_to_bim.recognition.architectural.openings import detect_openings
 from scan_to_bim.recognition.architectural.floors import extract_floors
 from scan_to_bim.recognition.architectural.ceilings import extract_ceilings
@@ -29,6 +31,7 @@ from scan_to_bim.recognition.architectural.spaces import extract_rooms_from_wall
 from scan_to_bim.recognition.structural.columns import extract_columns
 from scan_to_bim.recognition.structural.beams import extract_beams
 from scan_to_bim.quality.reports import generate_quality_report, save_quality_report_json, QualityReport
+from scan_to_bim.geometry.validation import validate_and_correct_model
 from scan_to_bim.datasets.synthetic.generator import generate_synthetic_building
 
 
@@ -90,6 +93,12 @@ def extract_phase1_walls(points: np.ndarray, levels: List[Level]) -> List[Wall]:
             story_points,
             bin_size=0.005,
             snap_junctions_after_fit=False,
+        )
+        walls, _ = auto_refine_walls(
+            walls,
+            story_points,
+            story_levels,
+            max_corner_dist=0.45,
         )
         walls, _, _ = snap_l_and_t_junctions(walls, max_dist=0.45)
         validate_wall_face_measurements(walls, story_points, bin_size=0.005)
@@ -167,6 +176,9 @@ def process_point_cloud(
     # 9. Structural Beams
     beams = extract_beams(cleaned, levels)
 
+    # 9b. Interior Furniture & Equipment
+    direct_shapes = extract_furniture(cleaned, levels, walls)
+
     # 10. Assembled Model
     metadata = ScanMetadata(
         source_file=source_name,
@@ -187,7 +199,11 @@ def process_point_cloud(
         rooms=rooms,
         columns=columns,
         beams=beams,
+        direct_shapes=direct_shapes,
     )
+
+    # 10b. Geometry validation & auto-correction
+    model, _ = validate_and_correct_model(model)
 
     # 11. Quality Assurance & Accuracy Verification
     quality_report = generate_quality_report(model, cleaned)
@@ -221,8 +237,21 @@ def main(argv=None):
     parser.add_argument("--voxel-size", type=float, default=0.05, help="Voxel downsample size in meters")
     parser.add_argument("--curved", action="store_true", help="Enable curved (circular arc) wall detection")
     parser.add_argument("--ifc-output", type=str, help="Optional IFC4 output path")
+    parser.add_argument("--csv-output", type=str, help="Optional quantity schedule CSV output path")
+    parser.add_argument("--dxf-output", type=str, help="Optional 2D DXF floorplan output path")
+    parser.add_argument(
+        "--from-stage",
+        choices=["ingest", "preprocess", "levels", "detect", "measure"],
+        default="ingest",
+        help="Resume pipeline from a cached stage",
+    )
+    parser.add_argument("--cache-dir", type=str, default="output/cache", help="Directory for stage caches")
+    parser.add_argument("--evaluate", action="store_true", help="Run face fitting & scoring on the 30-wall strip test set")
 
     args = parser.parse_args(argv)
+    if args.evaluate:
+        from scan_to_bim.pipeline.evaluate import run_evaluate
+        return run_evaluate()
     if args.curved:
         parser.error("--curved is not supported by the Phase 1 wall pipeline")
 
@@ -269,6 +298,12 @@ def main(argv=None):
         except ImportError as ex:
             parser.error(f"IFC export requires the optional 'ifc' dependencies: {ex}")
         ifc_file = export_model_to_ifc(model, Path(args.ifc_output))
+    if args.csv_output:
+        from scan_to_bim.bim.deliverables import export_quantity_schedule_csv
+        export_quantity_schedule_csv(model, Path(args.csv_output))
+    if args.dxf_output:
+        from scan_to_bim.bim.deliverables import export_floorplan_dxf
+        export_floorplan_dxf(model, Path(args.dxf_output))
 
     print(f"[SUCCESS] Reconstructed BIM model exported to: {out_file}")
     print(f"          - Levels detected:     {len(model.levels)}")

@@ -8,6 +8,57 @@ from scipy.spatial import ConvexHull
 from scan_to_bim.bim.models import Floor, Level
 
 
+def compute_slab_boundary(
+    xy_pts: np.ndarray,
+    target_z: float,
+    cell_size: float = 0.25,
+    concave_ratio: float = 0.15,
+    simplify_tol: float = 0.12,
+) -> List[List[float]]:
+    """Computes a closed 3D outer boundary polygon that follows the room/slab footprint."""
+    # Downsample to unique 2D grid cells for speed and uniform boundary density
+    cell_idx = np.floor(xy_pts / cell_size).astype(np.int64)
+    _, unique_i = np.unique(cell_idx, axis=0, return_index=True)
+    pts_sub = xy_pts[unique_i]
+
+    try:
+        from shapely import concave_hull
+        from shapely.geometry import MultiPoint, Polygon
+
+        if len(pts_sub) >= 4:
+            geom = concave_hull(MultiPoint(pts_sub.tolist()), ratio=concave_ratio)
+            if geom.geom_type == "MultiPolygon":
+                geom = max(geom.geoms, key=lambda g: g.area)
+            if geom.geom_type == "Polygon" and not geom.is_empty:
+                poly = Polygon(geom.exterior).simplify(simplify_tol, preserve_topology=True)
+                coords = list(poly.exterior.coords)
+                if len(coords) >= 4:
+                    return [[float(x), float(y), float(target_z)] for x, y in coords]
+    except Exception:
+        pass
+
+    try:
+        hull = ConvexHull(xy_pts)
+        boundary_vertices = xy_pts[hull.vertices]
+        boundary_3d = [
+            [float(pt[0]), float(pt[1]), float(target_z)]
+            for pt in boundary_vertices
+        ]
+        if len(boundary_3d) > 0:
+            boundary_3d.append(boundary_3d[0])
+        return boundary_3d
+    except Exception:
+        x_min, y_min = np.min(xy_pts, axis=0)
+        x_max, y_max = np.max(xy_pts, axis=0)
+        return [
+            [float(x_min), float(y_min), float(target_z)],
+            [float(x_max), float(y_min), float(target_z)],
+            [float(x_max), float(y_max), float(target_z)],
+            [float(x_min), float(y_max), float(target_z)],
+            [float(x_min), float(y_min), float(target_z)],
+        ]
+
+
 def extract_floors(
     points: np.ndarray,
     levels: List[Level],
@@ -39,30 +90,9 @@ def extract_floors(
         if len(slab_pts) < min_points_count:
             continue
 
-        # Extract 2D boundary polygon using 2D Convex Hull (or downsampled boundary)
+        # Extract concave 2D boundary polygon following the actual outer room edge
         xy_pts = slab_pts[:, :2]
-        
-        try:
-            hull = ConvexHull(xy_pts)
-            boundary_vertices = xy_pts[hull.vertices]
-            # Close the polygon loop if not closed
-            boundary_3d = [
-                [float(pt[0]), float(pt[1]), float(target_z)]
-                for pt in boundary_vertices
-            ]
-            if len(boundary_3d) > 0:
-                boundary_3d.append(boundary_3d[0])  # Closed loop
-        except Exception:
-            # Fallback to axis-aligned bounding box if convex hull fails
-            x_min, y_min = np.min(xy_pts, axis=0)
-            x_max, y_max = np.max(xy_pts, axis=0)
-            boundary_3d = [
-                [float(x_min), float(y_min), float(target_z)],
-                [float(x_max), float(y_min), float(target_z)],
-                [float(x_max), float(y_max), float(target_z)],
-                [float(x_min), float(y_max), float(target_z)],
-                [float(x_min), float(y_min), float(target_z)],
-            ]
+        boundary_3d = compute_slab_boundary(xy_pts, target_z)
 
         z_std = float(np.std(slab_pts[:, 2] - target_z))
         pt_factor = min(1.0, len(slab_pts) / max(min_points_count * 4.0, 1.0))

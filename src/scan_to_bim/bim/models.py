@@ -203,6 +203,7 @@ class ScanToBimModel:
                         **({"center": [round(c, 4) for c in w.centerline.center]} if w.centerline.center else {}),
                     },
                     "structural": w.structural,
+                    "status": "validated" if w.provenance.thickness_measured else "unverified",
                     "provenance": {
                         "thicknessMeasured": w.provenance.thickness_measured,
                         "measurementStatus": w.provenance.measurement_status,

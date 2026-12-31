@@ -44,6 +44,17 @@ namespace ScanToBimRevit
             };
             panel.AddItem(rcpButtonData);
 
+            var drawButtonData = new PushButtonData(
+                "btnGenerateDrawings",
+                "Generate\nDrawings",
+                assemblyPath,
+                "ScanToBimRevit.DrawingCommand"
+            )
+            {
+                ToolTip = "Generate floor plans and section views for the reconstructed BIM model"
+            };
+            panel.AddItem(drawButtonData);
+
             return Result.Succeeded;
         }
 

@@ -6,6 +6,7 @@ import numpy as np
 from scipy.spatial import ConvexHull
 
 from scan_to_bim.bim.models import Ceiling, Level
+from scan_to_bim.recognition.architectural.floors import compute_slab_boundary
 
 
 def extract_ceilings(
@@ -43,26 +44,7 @@ def extract_ceilings(
             continue
 
         xy_pts = cl_pts[:, :2]
-
-        try:
-            hull = ConvexHull(xy_pts)
-            boundary_vertices = xy_pts[hull.vertices]
-            boundary_3d = [
-                [float(pt[0]), float(pt[1]), float(ceiling_z)]
-                for pt in boundary_vertices
-            ]
-            if len(boundary_3d) > 0:
-                boundary_3d.append(boundary_3d[0])
-        except Exception:
-            x_min, y_min = np.min(xy_pts, axis=0)
-            x_max, y_max = np.max(xy_pts, axis=0)
-            boundary_3d = [
-                [float(x_min), float(y_min), float(ceiling_z)],
-                [float(x_max), float(y_min), float(ceiling_z)],
-                [float(x_max), float(y_max), float(ceiling_z)],
-                [float(x_min), float(y_max), float(ceiling_z)],
-                [float(x_min), float(y_min), float(ceiling_z)],
-            ]
+        boundary_3d = compute_slab_boundary(xy_pts, ceiling_z)
 
         z_std = float(np.std(cl_pts[:, 2] - ceiling_z))
         pt_factor = min(1.0, len(cl_pts) / max(min_points_count * 4.0, 1.0))

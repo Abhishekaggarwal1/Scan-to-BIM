@@ -9,6 +9,10 @@ if not exist ".venv\Scripts\pythonw.exe" (
     exit /b
 )
 
-REM Launch Scan-to-BIM Studio GUI without console window
-start "" ".venv\Scripts\pythonw.exe" -m scan_to_bim.ui.gui
+REM Launch Scan-to-BIM Studio GUI
+".venv\Scripts\python.exe" -m scan_to_bim.ui.gui
+if %errorlevel% neq 0 (
+    echo [ERROR] GUI exited with code %errorlevel%.
+    pause
+)
 exit /b
