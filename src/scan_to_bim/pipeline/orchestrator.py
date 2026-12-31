@@ -23,6 +23,7 @@ from scan_to_bim.recognition.architectural.walls_phase1 import (
     validate_wall_face_measurements,
 )
 from scan_to_bim.recognition.architectural.auto_refine import auto_refine_walls
+from scan_to_bim.recognition.architectural.furniture import extract_furniture
 from scan_to_bim.recognition.architectural.openings import detect_openings
 from scan_to_bim.recognition.architectural.floors import extract_floors
 from scan_to_bim.recognition.architectural.ceilings import extract_ceilings
@@ -174,6 +175,9 @@ def process_point_cloud(
     # 9. Structural Beams
     beams = extract_beams(cleaned, levels)
 
+    # 9b. Interior Furniture & Equipment
+    direct_shapes = extract_furniture(cleaned, levels, walls)
+
     # 10. Assembled Model
     metadata = ScanMetadata(
         source_file=source_name,
@@ -194,6 +198,7 @@ def process_point_cloud(
         rooms=rooms,
         columns=columns,
         beams=beams,
+        direct_shapes=direct_shapes,
     )
 
     # 11. Quality Assurance & Accuracy Verification
