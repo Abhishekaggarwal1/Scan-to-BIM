@@ -5,15 +5,23 @@ import struct
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 import numpy as np
 
-from scan_to_bim.bim.models import ScanToBimModel, ScanMetadata, CoordinateSystem
+from scan_to_bim.bim.models import Level, ScanToBimModel, ScanMetadata, CoordinateSystem, Wall
 from scan_to_bim.bim.json_export import export_model_to_json
 from scan_to_bim.preprocessing.downsampling import voxel_downsample
 from scan_to_bim.preprocessing.cleaning import remove_statistical_outliers
 from scan_to_bim.recognition.architectural.levels import detect_levels
-from scan_to_bim.recognition.architectural.walls import extract_walls
+from scan_to_bim.recognition.architectural.walls_phase1 import (
+    Phase1Result,
+    extract_walls_phase1,
+    refine_walls_phase1b,
+    remove_overlapping_walls,
+    refit_wall_faces_from_points,
+    snap_l_and_t_junctions,
+    validate_wall_face_measurements,
+)
 from scan_to_bim.recognition.architectural.openings import detect_openings
 from scan_to_bim.recognition.architectural.floors import extract_floors
 from scan_to_bim.recognition.architectural.ceilings import extract_ceilings
@@ -22,6 +30,72 @@ from scan_to_bim.recognition.structural.columns import extract_columns
 from scan_to_bim.recognition.structural.beams import extract_beams
 from scan_to_bim.quality.reports import generate_quality_report, save_quality_report_json, QualityReport
 from scan_to_bim.datasets.synthetic.generator import generate_synthetic_building
+
+
+def extract_phase1_walls(points: np.ndarray, levels: List[Level]) -> List[Wall]:
+    """Runs the Phase 1 wall chain once per storey using the phase1e settings."""
+    extracted = extract_walls_phase1(
+        points,
+        levels,
+        coverage_ratio=0.60,
+        cell_size=0.20,
+        min_wall_length=1.0,
+        min_points_per_wall=40,
+        gap_split_m=0.30,
+    )
+    if not levels:
+        return []
+
+    storeys = list(zip(levels[:-1], levels[1:])) if len(levels) > 1 else [(levels[0], None)]
+    all_walls: List[Wall] = []
+    for base_level, top_level in storeys:
+        story_walls = [
+            wall for wall in extracted.walls if wall.base_level_id == base_level.id
+        ]
+        story_angled_walls = [
+            wall for wall in extracted.angled_walls if wall.base_level_id == base_level.id
+        ]
+        if not story_walls and not story_angled_walls:
+            continue
+
+        if len(storeys) > 1 and top_level is not None:
+            story_points = points[
+                (points[:, 2] >= base_level.elevation + 0.15)
+                & (points[:, 2] <= top_level.elevation - 0.15)
+            ]
+        else:
+            story_points = points
+
+        story_result = Phase1Result(
+            walls=story_walls + story_angled_walls,
+            angled_walls=[],
+            dominant_angles_deg=extracted.dominant_angles_deg,
+            mask_cells_total=extracted.mask_cells_total,
+            mask_cells_kept=extracted.mask_cells_kept,
+            opening_candidates=extracted.opening_candidates,
+        )
+        story_levels = [base_level] + ([top_level] if top_level is not None else [])
+        refined = refine_walls_phase1b(
+            story_result,
+            story_points,
+            story_levels,
+            max_snap_dist=0.25,
+            min_stub_len=0.40,
+            remove_overlaps=False,
+            snap_junctions_after_refine=False,
+        )
+        walls = remove_overlapping_walls(refined.walls + refined.angled_walls, max_perp_dist=0.15)
+        walls, _, _ = refit_wall_faces_from_points(
+            walls,
+            story_points,
+            bin_size=0.005,
+            snap_junctions_after_fit=False,
+        )
+        walls, _, _ = snap_l_and_t_junctions(walls, max_dist=0.45)
+        validate_wall_face_measurements(walls, story_points, bin_size=0.005)
+        all_walls.extend(walls)
+
+    return all_walls
 
 
 def process_point_cloud(
@@ -44,6 +118,8 @@ def process_point_cloud(
     total_original = len(points)
     if total_original == 0:
         raise ValueError("Input point cloud is empty.")
+    if detect_curved_walls:
+        raise ValueError("Curved wall detection is not supported by the Phase 1 wall pipeline.")
 
     # 1. Preprocessing: Voxel downsampling
     downsampled = voxel_downsample(points, voxel_size=voxel_size)
@@ -56,7 +132,7 @@ def process_point_cloud(
     levels = detect_levels(cleaned)
 
     # 4. Architectural Walls & Openings
-    walls = extract_walls(cleaned, levels, detect_curved_walls=detect_curved_walls)
+    walls = extract_phase1_walls(cleaned, levels)
     for wall in walls:
         if getattr(wall.centerline, "geometry_type", "Line") != "Line":
             continue
@@ -144,8 +220,11 @@ def main(argv=None):
     parser.add_argument("--synthetic", action="store_true", help="Generate and run on synthetic building scan")
     parser.add_argument("--voxel-size", type=float, default=0.05, help="Voxel downsample size in meters")
     parser.add_argument("--curved", action="store_true", help="Enable curved (circular arc) wall detection")
+    parser.add_argument("--ifc-output", type=str, help="Optional IFC4 output path")
 
     args = parser.parse_args(argv)
+    if args.curved:
+        parser.error("--curved is not supported by the Phase 1 wall pipeline")
 
     if args.synthetic:
         print("[INFO] Generating calibrated synthetic building point cloud...")
@@ -183,6 +262,13 @@ def main(argv=None):
 
     out_file = export_model_to_json(model, args.output)
     report_file = save_quality_report_json(quality, args.report)
+    ifc_file = None
+    if args.ifc_output:
+        try:
+            from scan_to_bim.bim.ifc_export import export_model_to_ifc
+        except ImportError as ex:
+            parser.error(f"IFC export requires the optional 'ifc' dependencies: {ex}")
+        ifc_file = export_model_to_ifc(model, Path(args.ifc_output))
 
     print(f"[SUCCESS] Reconstructed BIM model exported to: {out_file}")
     print(f"          - Levels detected:     {len(model.levels)}")
@@ -195,6 +281,8 @@ def main(argv=None):
     total_openings = sum(len(w.openings) for w in model.walls)
     print(f"          - Openings detected:   {total_openings}")
     print(f"[QUALITY] Verification Report:  {report_file}")
+    if ifc_file:
+        print(f"[SUCCESS] IFC4 model exported to: {ifc_file}")
     print(f"          - Grade:               {quality.overall_quality_grade}")
     print(f"          - Mean Wall RMSE:      {quality.mean_wall_rmse_mm:.2f} mm")
     print(f"          - P95 Wall RMSE:       {quality.p95_wall_rmse_mm:.2f} mm")

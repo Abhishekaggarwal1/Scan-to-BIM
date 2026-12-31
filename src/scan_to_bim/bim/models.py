@@ -63,6 +63,10 @@ class WallProvenance:
     point_to_surface_deviation_rmse: float = 0.0
     confidence: float = 0.95
 
+    @property
+    def measurement_status(self) -> str:
+        return "validated" if self.thickness_measured else "unverified"
+
 
 @dataclass
 class Wall:
@@ -201,6 +205,7 @@ class ScanToBimModel:
                     "structural": w.structural,
                     "provenance": {
                         "thicknessMeasured": w.provenance.thickness_measured,
+                        "measurementStatus": w.provenance.measurement_status,
                         "samplePointsCount": w.provenance.sample_points_count,
                         "pointToSurfaceDeviationRmse": round(w.provenance.point_to_surface_deviation_rmse, 4),
                         "confidence": round(w.provenance.confidence, 4),
