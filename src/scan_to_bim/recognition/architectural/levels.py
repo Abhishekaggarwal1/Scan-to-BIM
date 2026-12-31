@@ -45,11 +45,15 @@ def detect_levels(
     max_count = np.max(counts) if len(counts) > 0 else 1
     prominence = max_count * peak_prominence_factor
 
+    # Pad with zeros so floor/ceiling peaks at z_min and z_max are detected
+    padded_counts = np.pad(counts, 1, mode="constant", constant_values=0)
     peaks, properties = find_peaks(
-        counts,
+        padded_counts,
         distance=min_distance_bins,
         prominence=prominence,
     )
+    peaks = peaks - 1
+    peaks = peaks[(peaks >= 0) & (peaks < len(bin_centers))]
 
     detected_elevations = bin_centers[peaks]
     

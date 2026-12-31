@@ -2,6 +2,7 @@
 
 from typing import List, Tuple, Optional
 import numpy as np
+from scipy.ndimage import binary_opening, label
 
 from scan_to_bim.bim.models import Wall, Opening
 
@@ -57,75 +58,86 @@ def detect_openings(
     z_bins = np.arange(0.0, wall.unconnected_height + bin_size, bin_size)
 
     grid, _, _ = np.histogram2d(u_coords, z_coords, bins=[u_bins, z_bins])
-    # Binary occupancy: cell is occupied if point density is above noise floor
-    occupied = grid > 2
+    # Binary occupancy: cell is occupied if at least one point falls in it
+    occupied = grid > 0
+    empty = ~occupied
+
+    # Remove isolated sparse-sampling holes smaller than 0.3m x 0.3m
+    k = 3 if bin_size <= 0.15 else 2
+    empty_clean = binary_opening(empty, structure=np.ones((k, k), dtype=bool))
+
+    labeled, num_features = label(empty_clean)
+    u_cols, z_rows = occupied.shape
+    min_width = min(min_door_width, min_window_width)
 
     openings: List[Opening] = []
     op_idx = 1
 
-    # Search for consecutive empty vertical columns bounded by occupied wall columns
-    u_cols = occupied.shape[0]
-    z_rows = occupied.shape[1]
+    # Sort components left-to-right by offset for deterministic ordering
+    components = []
+    for comp_id in range(1, num_features + 1):
+        u_idx, z_idx = np.where(labeled == comp_id)
+        if len(u_idx) == 0:
+            continue
+        components.append((int(u_idx.min()), comp_id, u_idx, z_idx))
+    components.sort(key=lambda c: c[0])
 
-    col_empty = np.sum(occupied, axis=1) <= 1  # column has almost no points
-    
-    # Group contiguous empty columns
-    in_void = False
-    void_start_idx = 0
+    for _, _, u_idx, z_idx in components:
+        u_min_idx, u_max_idx = int(u_idx.min()), int(u_idx.max())
+        z_min_idx, z_max_idx = int(z_idx.min()), int(z_idx.max())
 
-    for col in range(1, u_cols - 1):
-        if col_empty[col] and not in_void:
-            in_void = True
-            void_start_idx = col
-        elif not col_empty[col] and in_void:
-            in_void = False
-            void_end_idx = col
-            void_width = (void_end_idx - void_start_idx) * bin_size
-            u_offset = void_start_idx * bin_size
+        # Must be bounded inside the wall horizontally and have a lintel above
+        if u_min_idx <= 0 or u_max_idx >= u_cols - 1 or z_max_idx >= z_rows - 1:
+            continue
 
-            # Check surrounding lintel (points above void)
-            # Inspect column slice before and after void to ensure boundary support
-            left_col = max(0, void_start_idx - 1)
-            right_col = min(u_cols - 1, void_end_idx)
+        offset = float(u_bins[u_min_idx])
+        width = float(u_bins[u_max_idx + 1] - u_bins[u_min_idx])
+        sill_height = float(z_bins[z_min_idx])
+        height = float(z_bins[z_max_idx + 1] - z_bins[z_min_idx])
 
-            has_left_jamb = np.sum(occupied[left_col, :]) >= 3
-            has_right_jamb = np.sum(occupied[right_col, :]) >= 3
+        if width < min_width or width >= wall_len - 2 * bin_size or height < 0.50:
+            continue
 
-            if not (has_left_jamb and has_right_jamb):
-                # Void is likely scanner occlusion or end of wall, not an opening
+        bbox_cells = (u_max_idx - u_min_idx + 1) * (z_max_idx - z_min_idx + 1)
+        fill_ratio = float(len(u_idx)) / float(bbox_cells)
+        if fill_ratio < 0.65:
+            continue
+
+        # Verify jambs and lintel support in occupied wall cells
+        has_left_jamb = bool(np.any(occupied[max(0, u_min_idx - 2) : u_min_idx, z_min_idx : z_max_idx + 1]))
+        has_right_jamb = bool(np.any(occupied[u_max_idx + 1 : min(u_cols, u_max_idx + 3), z_min_idx : z_max_idx + 1]))
+        has_lintel = bool(np.any(occupied[u_min_idx : u_max_idx + 1, z_max_idx + 1 : min(z_rows, z_max_idx + 3)]))
+        if not (has_left_jamb and has_right_jamb and has_lintel):
+            continue
+
+        if sill_height <= 0.25:
+            if min_door_width <= width <= max_door_width and height >= 1.50:
+                category = "Door"
+                sill_out = 0.0 if z_min_idx == 0 else round(sill_height, 3)
+            else:
+                category = "Opening"
+                sill_out = round(sill_height, 3)
+        else:
+            has_sill = bool(np.any(occupied[u_min_idx : u_max_idx + 1, max(0, z_min_idx - 2) : z_min_idx]))
+            if not has_sill or width < min_window_width:
                 continue
+            category = "Window"
+            sill_out = round(sill_height, 3)
 
-            # Classify Door vs Window
-            if min_door_width <= void_width <= max_door_width:
-                # Check sill elevation (bottom 0.4m)
-                sill_occupied = np.sum(occupied[void_start_idx:void_end_idx, :4])
-                if sill_occupied <= 2:
-                    # Void extends to floor -> Door
-                    openings.append(
-                        Opening(
-                            id=f"op-{op_idx:02d}",
-                            category="Door",
-                            offset_from_start=round(float(u_offset), 3),
-                            sill_height=0.0,
-                            width=round(float(void_width), 3),
-                            height=2.10,
-                            confidence=0.92,
-                        )
-                    )
-                    op_idx += 1
-                else:
-                    # Bottom has sill -> Window
-                    openings.append(
-                        Opening(
-                            id=f"op-{op_idx:02d}",
-                            category="Window",
-                            offset_from_start=round(float(u_offset), 3),
-                            sill_height=0.90,
-                            width=round(float(void_width), 3),
-                            height=1.20,
-                            confidence=0.88,
-                        )
-                    )
-                    op_idx += 1
+        emptiness = float(np.mean(~occupied[u_min_idx : u_max_idx + 1, z_min_idx : z_max_idx + 1]))
+        confidence = round(min(0.99, max(0.50, 0.5 * emptiness + 0.5 * fill_ratio)), 3)
+
+        openings.append(
+            Opening(
+                id=f"op-{op_idx:02d}",
+                category=category,
+                offset_from_start=round(offset, 3),
+                sill_height=sill_out,
+                width=round(width, 3),
+                height=round(height, 3),
+                confidence=confidence,
+            )
+        )
+        op_idx += 1
 
     return openings

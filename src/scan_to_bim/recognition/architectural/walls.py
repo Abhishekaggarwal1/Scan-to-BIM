@@ -130,13 +130,22 @@ def _fit_ransac_circle_2d(
 
 
 class _CandidateFace:
-    def __init__(self, origin: np.ndarray, u_dir: np.ndarray, inliers_count: int, u_min: float, u_max: float):
+    def __init__(
+        self,
+        origin: np.ndarray,
+        u_dir: np.ndarray,
+        inliers_count: int,
+        u_min: float,
+        u_max: float,
+        rmse: float = 0.0,
+    ):
         self.origin = origin
         self.u_dir = u_dir
         self.v_perp = np.array([-u_dir[1], u_dir[0]])
         self.inliers_count = inliers_count
         self.u_min = u_min
         self.u_max = u_max
+        self.rmse = rmse
         self.paired = False
 
 
@@ -171,9 +180,94 @@ def extract_walls(
     if len(points) < min_points_per_wall or len(levels) < 1:
         return []
 
-    base_level = levels[0]
-    top_level = levels[1] if len(levels) > 1 else None
+    story_pairs = (
+        [(levels[i], levels[i + 1]) for i in range(len(levels) - 1)]
+        if len(levels) > 1
+        else [(levels[0], None)]
+    )
 
+    all_walls: List[Wall] = []
+    wall_counter = 1
+
+    for base_level, top_level in story_pairs:
+        story_walls, wall_counter = _extract_walls_for_story(
+            points=points,
+            base_level=base_level,
+            top_level=top_level,
+            start_wall_counter=wall_counter,
+            min_wall_length=min_wall_length,
+            face_distance_threshold=face_distance_threshold,
+            min_points_per_wall=min_points_per_wall,
+            max_iterations=max_iterations,
+            detect_curved_walls=detect_curved_walls,
+        )
+        all_walls.extend(story_walls)
+
+    return all_walls
+
+
+def _filter_vertical_wall_points(
+    story_pts: np.ndarray,
+    base_z: float,
+    top_z: float,
+    cell_size: float = 0.25,
+) -> np.ndarray:
+    """Keeps only vertical surfaces with sufficient height coverage to remove furniture and clutter."""
+    story_height = max(top_z - base_z, 1.0)
+    z_mask = (story_pts[:, 2] >= base_z + 0.15) & (story_pts[:, 2] <= top_z - 0.15)
+    pts = story_pts[z_mask]
+    if len(pts) < 50:
+        return pts
+
+    # 1. Normal filtering if enough points (keep |nz| <= 0.35)
+    try:
+        import open3d as o3d
+        pcd = o3d.geometry.PointCloud()
+        pcd.points = o3d.utility.Vector3dVector(pts)
+        pcd.estimate_normals(
+            search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.15, max_nn=15)
+        )
+        normals = np.asarray(pcd.normals)
+        vert_mask = np.abs(normals[:, 2]) <= 0.35
+        if int(np.sum(vert_mask)) >= 50:
+            pts = pts[vert_mask]
+    except Exception:
+        pass
+
+    # 2. Height coverage filter per 2D cell
+    xy = pts[:, :2]
+    ix = np.floor(xy[:, 0] / cell_size).astype(np.int64)
+    iy = np.floor(xy[:, 1] / cell_size).astype(np.int64)
+    keys = ix * 1_000_003 + iy
+    order = np.argsort(keys)
+    keys_sorted = keys[order]
+    z_sorted = pts[order, 2]
+
+    _, start_idx, counts = np.unique(keys_sorted, return_index=True, return_counts=True)
+    min_span = min(0.80, 0.35 * story_height)
+    keep = np.zeros(len(pts), dtype=bool)
+    for s, c in zip(start_idx, counts):
+        if c < 2:
+            continue
+        z_slice = z_sorted[s : s + c]
+        if float(np.max(z_slice) - np.min(z_slice)) >= min_span:
+            keep[order[s : s + c]] = True
+
+    return pts[keep] if int(np.sum(keep)) >= 30 else pts
+
+
+def _extract_walls_for_story(
+    points: np.ndarray,
+    base_level: Level,
+    top_level: Optional[Level],
+    start_wall_counter: int,
+    min_wall_length: float,
+    face_distance_threshold: float,
+    min_points_per_wall: int,
+    max_iterations: int,
+    detect_curved_walls: bool,
+) -> Tuple[List[Wall], int]:
+    """Extracts and snaps walls for a single building story."""
     base_z = base_level.elevation
     top_z = top_level.elevation if top_level else (base_z + 3.0)
     story_height = top_z - base_z
@@ -183,10 +277,14 @@ def extract_walls(
     candidate_pts = points[vertical_mask]
 
     if len(candidate_pts) < min_points_per_wall:
-        return []
+        return [], start_wall_counter
+
+    candidate_pts = _filter_vertical_wall_points(candidate_pts, base_z, top_z)
+    if len(candidate_pts) < min_points_per_wall:
+        return [], start_wall_counter
 
     remaining_pts_xy = candidate_pts[:, :2].copy()
-    wall_counter = 1
+    wall_counter = start_wall_counter
     curved_walls: List[Wall] = []
 
     # Step 1: Detect curved (circular arc) walls if explicitly enabled
@@ -213,6 +311,11 @@ def extract_walls(
             p_mid = [float(center_2d[0] + radius * math.cos(theta_mid)), float(center_2d[1] + radius * math.sin(theta_mid)), float(base_z)]
             arc_center = [float(center_2d[0]), float(center_2d[1]), float(base_z)]
 
+            inlier_arc_pts = remaining_pts_xy[inliers]
+            arc_radii = np.hypot(inlier_arc_pts[:, 0] - center_2d[0], inlier_arc_pts[:, 1] - center_2d[1])
+            arc_rmse = round(float(np.sqrt(np.mean((arc_radii - radius) ** 2))), 4)
+            arc_conf = round(max(0.10, min(0.98, 0.95 * min(1.0, len(inliers) / 50.0) * math.exp(-arc_rmse / 0.05))), 3)
+
             curved_wall = Wall(
                 id=f"wall-{wall_counter:03d}",
                 category="ArchitecturalWall",
@@ -232,8 +335,8 @@ def extract_walls(
                 provenance=WallProvenance(
                     thickness_measured=False,
                     sample_points_count=len(inliers),
-                    point_to_surface_deviation_rmse=0.005,
-                    confidence=0.90,
+                    point_to_surface_deviation_rmse=arc_rmse,
+                    confidence=arc_conf,
                 ),
             )
             curved_walls.append(curved_wall)
@@ -263,15 +366,35 @@ def extract_walls(
         diff = inlier_pts_xy - origin
         u_proj = diff @ u_dir
 
-        length = float(np.max(u_proj) - np.min(u_proj))
-        if length >= min_wall_length:
-            faces.append(_CandidateFace(
-                origin=origin,
-                u_dir=u_dir,
-                inliers_count=len(inliers),
-                u_min=float(np.min(u_proj)),
-                u_max=float(np.max(u_proj)),
-            ))
+        # Split collinear points at gaps > 0.50m so separate collinear walls are not merged
+        order = np.argsort(u_proj)
+        u_sorted = u_proj[order]
+        pts_sorted = inlier_pts_xy[order]
+        gap_indices = np.where(np.diff(u_sorted) > 0.50)[0]
+        splits = np.split(pts_sorted, gap_indices + 1)
+
+        for seg_pts in splits:
+            if len(seg_pts) < min_points_per_wall:
+                continue
+            seg_origin = np.mean(seg_pts, axis=0)
+            seg_centered = seg_pts - seg_origin
+            seg_cov = seg_centered.T @ seg_centered
+            _, seg_eigvecs = np.linalg.eigh(seg_cov)
+            seg_dir = seg_eigvecs[:, 1]
+            seg_u = seg_centered @ seg_dir
+            seg_v = seg_centered @ np.array([-seg_dir[1], seg_dir[0]])
+            seg_rmse = float(np.sqrt(np.mean(seg_v ** 2)))
+            seg_u_min = float(np.min(seg_u))
+            seg_u_max = float(np.max(seg_u))
+            if (seg_u_max - seg_u_min) >= min_wall_length:
+                faces.append(_CandidateFace(
+                    origin=seg_origin,
+                    u_dir=seg_dir,
+                    inliers_count=len(seg_pts),
+                    u_min=seg_u_min,
+                    u_max=seg_u_max,
+                    rmse=seg_rmse,
+                ))
 
         keep_mask = np.ones(len(remaining_pts_xy), dtype=bool)
         keep_mask[inliers] = False
@@ -288,7 +411,11 @@ def extract_walls(
 
         best_pair_idx = -1
         best_gap = 0.0
+        best_overlap = -1.0
+        best_f2_u_min = 0.0
+        best_f2_u_max = 0.0
 
+        f1_len = f1.u_max - f1.u_min
         for j in range(i + 1, num_faces):
             f2 = faces[j]
             if f2.paired:
@@ -299,10 +426,25 @@ def extract_walls(
                 continue
 
             gap = abs(float(np.dot(f2.origin - f1.origin, f1.v_perp)))
-            if 0.08 <= gap <= 0.45:
+            if not (0.08 <= gap <= 0.45):
+                continue
+
+            p2_a = f2.origin + f2.u_min * f2.u_dir
+            p2_b = f2.origin + f2.u_max * f2.u_dir
+            f2_u_a = float(np.dot(p2_a - f1.origin, f1.u_dir))
+            f2_u_b = float(np.dot(p2_b - f1.origin, f1.u_dir))
+            f2_u_min = min(f2_u_a, f2_u_b)
+            f2_u_max = max(f2_u_a, f2_u_b)
+
+            overlap = min(f1.u_max, f2_u_max) - max(f1.u_min, f2_u_min)
+            f2_len = f2_u_max - f2_u_min
+            min_req_overlap = min(min_wall_length, 0.5 * min(f1_len, f2_len))
+            if overlap >= min_req_overlap and overlap > best_overlap:
                 best_pair_idx = j
                 best_gap = gap
-                break
+                best_overlap = overlap
+                best_f2_u_min = f2_u_min
+                best_f2_u_max = f2_u_max
 
         if best_pair_idx != -1:
             f2 = faces[best_pair_idx]
@@ -312,11 +454,13 @@ def extract_walls(
             wall_thickness = best_gap
             thickness_measured = True
             sample_count = f1.inliers_count + f2.inliers_count
+            wall_rmse = round(float((f1.rmse + f2.rmse) / 2.0), 4)
 
-            mid_origin = (f1.origin + f2.origin) / 2.0
+            perp_offset = float(np.dot(f2.origin - f1.origin, f1.v_perp))
+            mid_origin = f1.origin + 0.5 * perp_offset * f1.v_perp
             u_dir = f1.u_dir
-            u_min = min(f1.u_min, f2.u_min)
-            u_max = max(f1.u_max, f2.u_max)
+            u_min = min(f1.u_min, best_f2_u_min)
+            u_max = max(f1.u_max, best_f2_u_max)
 
             p_start_2d = mid_origin + u_min * u_dir
             p_end_2d = mid_origin + u_max * u_dir
@@ -325,12 +469,17 @@ def extract_walls(
             wall_thickness = 0.20
             thickness_measured = False
             sample_count = f1.inliers_count
+            wall_rmse = round(float(f1.rmse), 4)
             u_dir = f1.u_dir
             p_start_2d = f1.origin + f1.u_min * u_dir
             p_end_2d = f1.origin + f1.u_max * u_dir
 
         start_pt = [float(p_start_2d[0]), float(p_start_2d[1]), float(base_z)]
         end_pt = [float(p_end_2d[0]), float(p_end_2d[1]), float(base_z)]
+
+        base_factor = 0.98 if thickness_measured else 0.85
+        sample_factor = min(1.0, sample_count / 50.0)
+        wall_conf = round(max(0.10, min(0.99, base_factor * sample_factor * math.exp(-wall_rmse / 0.05))), 3)
 
         wall = Wall(
             id=f"wall-{wall_counter:03d}",
@@ -344,14 +493,14 @@ def extract_walls(
             provenance=WallProvenance(
                 thickness_measured=thickness_measured,
                 sample_points_count=sample_count,
-                point_to_surface_deviation_rmse=0.003 if thickness_measured else 0.010,
-                confidence=0.96 if thickness_measured else 0.85,
+                point_to_surface_deviation_rmse=wall_rmse,
+                confidence=wall_conf,
             ),
         )
         paired_walls.append(wall)
         wall_counter += 1
 
     # Step 4: Snap linear wall intersections
-    linear_walls = snap_wall_intersections(paired_walls)
+    linear_walls = snap_wall_intersections(paired_walls, snap_tolerance=0.35)
 
-    return linear_walls + curved_walls
+    return linear_walls + curved_walls, wall_counter

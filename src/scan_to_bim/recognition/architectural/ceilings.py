@@ -1,5 +1,6 @@
 """Architectural ceiling recognition from upper horizontal point cloud surfaces."""
 
+import math
 from typing import List, Tuple, Optional
 import numpy as np
 from scipy.spatial import ConvexHull
@@ -63,12 +64,16 @@ def extract_ceilings(
                 [float(x_min), float(y_min), float(ceiling_z)],
             ]
 
+        z_std = float(np.std(cl_pts[:, 2] - ceiling_z))
+        pt_factor = min(1.0, len(cl_pts) / max(min_points_count * 4.0, 1.0))
+        conf = round(max(0.40, min(0.99, 0.50 + 0.30 * pt_factor + 0.19 * math.exp(-z_std / 0.05))), 3)
+
         ceiling = Ceiling(
             id=f"ceiling-{idx + 1:02d}",
             level_id=base_lvl.id,
             elevation=round(float(ceiling_z), 4),
             boundary=boundary_3d,
-            confidence=0.90,
+            confidence=conf,
         )
         ceilings.append(ceiling)
 

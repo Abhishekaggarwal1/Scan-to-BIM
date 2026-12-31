@@ -44,8 +44,14 @@ def extract_beams(
         if len(candidates) < min_points_count:
             continue
 
+        # Points in the mid-story clearance zone below any suspended beam
+        below_mask = (points[:, 2] >= base_lvl.elevation + 0.30) & (
+            points[:, 2] < ceiling_z - beam_zone_depth - 0.10
+        )
+        below_xy = points[below_mask, :2]
+
         xy = candidates[:, :2]
-        db = DBSCAN(eps=0.20, min_samples=min_points_count)
+        db = DBSCAN(eps=0.30, min_samples=min_points_count)
         labels = db.fit_predict(xy)
 
         for label in set(labels):
@@ -75,12 +81,30 @@ def extract_beams(
                 u_min = float(np.min(u_proj))
                 u_max = float(np.max(u_proj))
 
+                # Reject wall tops: a true suspended beam has open clearance below it
+                if len(below_xy) > 0:
+                    rel_below = below_xy - centroid
+                    b_u = rel_below @ u_axis
+                    b_v = rel_below @ transverse_axis
+                    under_beam = (
+                        (b_u >= u_min + 0.15)
+                        & (b_u <= u_max - 0.15)
+                        & (np.abs(b_v) <= max(width / 2.0, 0.15))
+                    )
+                    if int(np.sum(under_beam)) > max(10, int(0.20 * len(b_pts))):
+                        continue
+
                 start_xy = centroid + u_min * u_axis
                 end_xy = centroid + u_max * u_axis
 
                 elev_z = float(np.mean(b_pts[:, 2]))
+                beam_depth = float(ceiling_z - np.min(b_pts[:, 2]))
                 start_pt = [float(start_xy[0]), float(start_xy[1]), elev_z]
                 end_pt = [float(end_xy[0]), float(end_xy[1]), elev_z]
+
+                aspect_score = min(1.0, length / max(width * 3.0, 1.0))
+                density_score = min(1.0, len(b_pts) / max(min_points_count * 3.0, 1.0))
+                confidence = round(min(0.98, max(0.55, 0.5 + 0.25 * aspect_score + 0.23 * density_score)), 3)
 
                 beam = Beam(
                     id=f"beam-{beam_idx:03d}",
@@ -88,8 +112,8 @@ def extract_beams(
                     start_point=start_pt,
                     end_point=end_pt,
                     profile="Universal",
-                    dimensions=[round(width, 3), round(beam_zone_depth, 3)],
-                    confidence=0.88,
+                    dimensions=[round(width, 3), round(beam_depth, 3)],
+                    confidence=confidence,
                 )
                 beams.append(beam)
                 beam_idx += 1

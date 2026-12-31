@@ -201,6 +201,8 @@ def extract_rooms_from_walls(
                     detected_faces.append(cycle)
 
         # 5. Evaluate face polygons
+        wall_confs = [w.provenance.confidence for w in lvl_walls] if lvl_walls else [0.5]
+        mean_wall_conf = float(np.mean(wall_confs))
         room_counter = 1
         for face in detected_faces:
             area, perimeter, (cx, cy) = _compute_polygon_area_and_centroid(face)
@@ -217,7 +219,7 @@ def extract_rooms_from_walls(
                     boundary_polygon=[[round(p[0], 4), round(p[1], 4)] for p in face],
                     area_sqm=round(area, 4),
                     perimeter_m=round(perimeter, 4),
-                    confidence=0.96,
+                    confidence=round(mean_wall_conf, 3),
                 )
                 rooms.append(room)
                 room_counter += 1

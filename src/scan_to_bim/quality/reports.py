@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 import json
+import math
 from pathlib import Path
 from typing import Dict, Any, List
 import numpy as np
@@ -32,11 +33,27 @@ def generate_quality_report(
     """Generates an automated accuracy and validation report comparing BIM model to scan points."""
     wall_reports: List[Dict[str, Any]] = []
     rmse_list: List[float] = []
+    unmatched_walls = 0
 
     for wall in model.walls:
         metrics = evaluate_wall_deviations(wall, points)
-        rmse_mm = metrics["rmse"] * 1000.0  # Convert meters to millimeters
-        rmse_list.append(rmse_mm)
+        sample_count = metrics["sampleCount"]
+        if sample_count > 0:
+            rmse_m = metrics["rmse"]
+            rmse_mm = rmse_m * 1000.0  # Convert meters to millimeters
+            rmse_list.append(rmse_mm)
+            wall.provenance.point_to_surface_deviation_rmse = round(rmse_m, 4)
+            wall.provenance.sample_points_count = sample_count
+            base_factor = 0.98 if wall.provenance.thickness_measured else 0.85
+            sample_factor = min(1.0, sample_count / 50.0)
+            wall_conf = round(max(0.10, min(0.99, base_factor * sample_factor * math.exp(-rmse_m / 0.05))), 3)
+            wall.provenance.confidence = wall_conf
+        else:
+            unmatched_walls += 1
+            rmse_mm = 0.0
+            wall.provenance.sample_points_count = 0
+            wall.provenance.confidence = 0.10
+
         wall_reports.append({
             "wallId": wall.id,
             "length": round(float(np.linalg.norm(np.array(wall.centerline.end_point) - np.array(wall.centerline.start_point))), 3),
@@ -44,9 +61,26 @@ def generate_quality_report(
             "rmseMm": round(rmse_mm, 2),
             "meanDevMm": round(metrics["meanDeviation"] * 1000.0, 2),
             "p95DevMm": round(metrics["p95Deviation"] * 1000.0, 2),
-            "sampleCount": metrics["sampleCount"],
+            "sampleCount": sample_count,
             "confidence": wall.provenance.confidence,
         })
+
+    # Detect duplicate walls on the same level with nearly identical centerlines
+    duplicate_count = 0
+    for i in range(len(model.walls)):
+        w1 = model.walls[i]
+        p1_s = np.array(w1.centerline.start_point[:2])
+        p1_e = np.array(w1.centerline.end_point[:2])
+        for j in range(i + 1, len(model.walls)):
+            w2 = model.walls[j]
+            if w1.base_level_id != w2.base_level_id:
+                continue
+            p2_s = np.array(w2.centerline.start_point[:2])
+            p2_e = np.array(w2.centerline.end_point[:2])
+            same_dir = np.linalg.norm(p1_s - p2_s) < 0.25 and np.linalg.norm(p1_e - p2_e) < 0.25
+            rev_dir = np.linalg.norm(p1_s - p2_e) < 0.25 and np.linalg.norm(p1_e - p2_s) < 0.25
+            if same_dir or rev_dir:
+                duplicate_count += 1
 
     if len(rmse_list) > 0:
         mean_rmse = float(np.mean(rmse_list))
@@ -58,10 +92,12 @@ def generate_quality_report(
         max_rmse = 0.0
 
     # Determine Quality Grade based on standard BIM accuracy tiers
-    # Grade A: RMSE < 15 mm (LOA 30 / USIBD specification)
+    # Grade A: RMSE < 15 mm (LOA 30 / USIBD specification) and all walls matched
     # Grade B: RMSE < 30 mm (LOA 20)
-    # Grade C: RMSE >= 30 mm
-    if mean_rmse < 15.0:
+    # Grade C: RMSE >= 30 mm or unmatched/unsupported walls
+    if unmatched_walls > 0 or len(rmse_list) == 0:
+        grade = "C (Check Deviations)"
+    elif mean_rmse < 15.0:
         grade = "A (High Accuracy / LOA 30)"
     elif mean_rmse < 30.0:
         grade = "B (Standard Accuracy / LOA 20)"
@@ -77,7 +113,7 @@ def generate_quality_report(
         p95_wall_rmse_mm=round(p95_rmse, 2),
         max_wall_rmse_mm=round(max_rmse, 2),
         wall_details=wall_reports,
-        duplicate_elements_detected=0,
+        duplicate_elements_detected=duplicate_count,
         overall_quality_grade=grade,
     )
     return report

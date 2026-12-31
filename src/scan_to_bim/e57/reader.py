@@ -39,8 +39,8 @@ class E57Reader:
 
             # Extract pose transformation if present
             pose = ScanPose()
-            if hasattr(header, "rotation") and hasattr(header, "translation"):
-                pose.rotation_matrix = np.array(header.rotation, dtype=float).reshape((3, 3))
+            if hasattr(header, "rotation_matrix") and hasattr(header, "translation"):
+                pose.rotation_matrix = np.array(header.rotation_matrix, dtype=float).reshape((3, 3))
                 pose.translation = np.array(header.translation, dtype=float)
 
             scan_info = SingleScanInfo(
@@ -67,7 +67,11 @@ class E57Reader:
             raise RuntimeError("pye57 is not installed in the active environment.")
 
         e57 = pye57.E57(str(self.filepath))
-        data = e57.read_scan(scan_index, ignore_missing_fields=True)
+        data = e57.read_scan(
+            scan_index,
+            transform=transform_to_global,
+            ignore_missing_fields=True,
+        )
 
         if "cartesianX" in data:
             x = data["cartesianX"]
@@ -86,13 +90,6 @@ class E57Reader:
         # Filter out NaN or Infinite points
         valid_mask = np.isfinite(points).all(axis=1)
         points = points[valid_mask]
-
-        if transform_to_global:
-            header = e57.get_header(scan_index)
-            if hasattr(header, "rotation") and hasattr(header, "translation"):
-                rot = np.array(header.rotation, dtype=float).reshape((3, 3))
-                trans = np.array(header.translation, dtype=float)
-                points = apply_transformation(points, rot, trans)
 
         return points
 

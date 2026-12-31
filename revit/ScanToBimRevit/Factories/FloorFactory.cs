@@ -46,42 +46,29 @@ namespace ScanToBimRevit.Factories
                     if (level == null) continue;
                 }
 
-                // Construct closed boundary curve loop
-                var curveLoop = new CurveLoop();
-                int ptCount = dto.Boundary.Count;
-
-                for (int i = 0; i < ptCount - 1; i++)
+                // Construct closed, continuous boundary curve loop
+                double minSegLen = 0.01 * MetersToFeet;
+                var vertices = new List<XYZ>();
+                foreach (var bPt in dto.Boundary)
                 {
-                    var p1 = new XYZ(
-                        dto.Boundary[i][0] * MetersToFeet,
-                        dto.Boundary[i][1] * MetersToFeet,
-                        level.Elevation
-                    );
-                    var p2 = new XYZ(
-                        dto.Boundary[i + 1][0] * MetersToFeet,
-                        dto.Boundary[i + 1][1] * MetersToFeet,
-                        level.Elevation
-                    );
-
-                    if (p1.DistanceTo(p2) > (0.01 * MetersToFeet))
+                    var pt = new XYZ(bPt[0] * MetersToFeet, bPt[1] * MetersToFeet, level.Elevation);
+                    if (vertices.Count == 0 || pt.DistanceTo(vertices[vertices.Count - 1]) > minSegLen)
                     {
-                        curveLoop.Append(Line.CreateBound(p1, p2));
+                        vertices.Add(pt);
                     }
                 }
-
-                // Check if loop is closed; if not, close from last to first
-                if (curveLoop.IsOpen())
+                if (vertices.Count > 1 && vertices[0].DistanceTo(vertices[vertices.Count - 1]) <= minSegLen)
                 {
-                    var firstPt = new XYZ(
-                        dto.Boundary[0][0] * MetersToFeet,
-                        dto.Boundary[0][1] * MetersToFeet,
-                        level.Elevation
-                    );
-                    var lastPt = curveLoop.Last().GetEndPoint(1);
-                    if (lastPt.DistanceTo(firstPt) > (0.01 * MetersToFeet))
-                    {
-                        curveLoop.Append(Line.CreateBound(lastPt, firstPt));
-                    }
+                    vertices.RemoveAt(vertices.Count - 1);
+                }
+                if (vertices.Count < 3) continue;
+
+                var curveLoop = new CurveLoop();
+                for (int i = 0; i < vertices.Count; i++)
+                {
+                    var p1 = vertices[i];
+                    var p2 = vertices[(i + 1) % vertices.Count];
+                    curveLoop.Append(Line.CreateBound(p1, p2));
                 }
 
                 try

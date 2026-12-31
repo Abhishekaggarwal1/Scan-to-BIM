@@ -32,6 +32,18 @@ namespace ScanToBimRevit
             };
 
             panel.AddItem(buttonData);
+
+            var rcpButtonData = new PushButtonData(
+                "btnReconstructFromRcp",
+                "Reconstruct\nfrom RCP",
+                assemblyPath,
+                "ScanToBimRevit.PointCloudCommand"
+            )
+            {
+                ToolTip = "Extract points from a linked RCP PointCloudInstance and reconstruct BIM elements"
+            };
+            panel.AddItem(rcpButtonData);
+
             return Result.Succeeded;
         }
 

@@ -8,6 +8,7 @@ from scan_to_bim.bim.models import Wall
 def evaluate_wall_deviations(
     wall: Wall,
     points: np.ndarray,
+    max_search_distance: float = 0.25,
 ) -> Dict[str, float]:
     """Evaluates point-to-surface geometric deviation metrics for a single wall element.
     
@@ -66,8 +67,8 @@ def evaluate_wall_deviations(
     # 3. Interior wall span: exclude corner overlap (0.15m from both ends)
     u_margin = min(0.20, line_len * 0.1)
     span_mask = (u_proj >= u_margin) & (u_proj <= line_len - u_margin)
-    # 4. Transverse span: points within wall thickness plus buffer
-    thick_mask = np.abs(v_proj) <= (half_t + 0.08)
+    # 4. Transverse span: points within wall thickness plus search capture band
+    thick_mask = np.abs(v_proj) <= (half_t + max_search_distance)
 
     wall_mask = span_mask & thick_mask
     if np.sum(wall_mask) < 10:

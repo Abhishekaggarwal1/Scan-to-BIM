@@ -57,8 +57,14 @@ def extract_columns(
         if label == -1:
             continue
 
-        c_pts_xy = xy[labels == label]
+        c_pts = band_pts[labels == label]
+        c_pts_xy = c_pts[:, :2]
         if len(c_pts_xy) < min_points_per_column:
+            continue
+
+        # Require near full-height support within the band
+        z_span = float(np.max(c_pts[:, 2]) - np.min(c_pts[:, 2]))
+        if z_span < 0.65 * (z_max_band - z_min_band):
             continue
 
         # Compute bounding dimensions via PCA
@@ -82,7 +88,7 @@ def extract_columns(
             continue
         aspect_ratio = dim1 / dim2
 
-        if aspect_ratio <= 2.5 and min_column_cross_section <= dim1 <= max_column_cross_section:
+        if aspect_ratio <= 2.0 and min_column_cross_section <= dim1 <= max_column_cross_section:
             # Check for circular vs rectangular profile
             radii = np.linalg.norm(centered, axis=1)
             mean_r = float(np.mean(radii))
@@ -101,6 +107,10 @@ def extract_columns(
             # Rotation angle of primary axis
             rotation_z = float(np.arctan2(u_axis[1], u_axis[0]))
 
+            sample_score = min(1.0, len(c_pts_xy) / max(min_points_per_column * 3.0, 1.0))
+            fit_score = max(0.0, 1.0 - (std_r / max(mean_r, 1e-4)) * 0.5) if profile == "Circular" else max(0.0, 1.0 - (aspect_ratio - 1.0) * 0.15)
+            col_conf = round(max(0.45, min(0.98, 0.50 + 0.25 * sample_score + 0.23 * fit_score)), 3)
+
             col = Column(
                 id=f"col-{col_idx:03d}",
                 base_level_id=base_level.id,
@@ -110,7 +120,7 @@ def extract_columns(
                 dimensions=dimensions,
                 location=location,
                 rotation_z=round(rotation_z, 4),
-                confidence=0.92,
+                confidence=col_conf,
             )
             columns.append(col)
             col_idx += 1
