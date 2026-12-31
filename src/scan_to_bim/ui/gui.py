@@ -177,6 +177,11 @@ class ScanToBimStudioApp:
         self.notebook.add(self.tab_preview, text="  Reconstructed Floorplan Preview  ")
         self._build_preview_tab()
 
+        # Tab 4: Interactive 3D Model Preview
+        self.tab_3d = ttk.Frame(self.notebook, padding=6)
+        self.notebook.add(self.tab_3d, text="  3D Model Preview  ")
+        self._build_3d_tab()
+
     def _build_logs_tab(self):
         # Progress bar
         prog_frame = ttk.Frame(self.tab_logs)
@@ -535,6 +540,7 @@ class ScanToBimStudioApp:
                 self.lbl_grade.config(foreground="#dc3545")
 
         if self.current_model:
+            self._draw_3d_preview()
             m = self.current_model
             total = len(m.walls) + len(m.floors) + len(m.ceilings) + len(m.rooms) + len(m.columns) + len(m.beams)
             self.lbl_elems.config(
@@ -674,3 +680,92 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+# --- 3D View Tab Helpers (appended to ScanToBimApp via monkey-patch or method binding) ---
+def _build_3d_tab(self):
+    bar = ttk.Frame(self.tab_3d)
+    bar.pack(fill=tk.X, pady=(0, 4))
+    ttk.Label(
+        bar,
+        text="Drag to rotate | Scroll to zoom | Green = Validated | Orange = Unverified",
+        font=("Segoe UI", 9),
+    ).pack(side=tk.LEFT)
+    self._3d_az = 35.0
+    self._3d_el = 25.0
+    self._3d_zoom = 1.0
+    self._3d_drag = None
+    self.canvas_3d = tk.Canvas(self.tab_3d, bg="#14161a", highlightthickness=0)
+    self.canvas_3d.pack(fill=tk.BOTH, expand=True)
+    self.canvas_3d.bind("<ButtonPress-1>", lambda e: setattr(self, "_3d_drag", (e.x, e.y)))
+    self.canvas_3d.bind("<B1-Motion>", self._on_3d_drag)
+    self.canvas_3d.bind("<MouseWheel>", self._on_3d_zoom)
+    self.canvas_3d.bind("<Configure>", lambda _e: self._draw_3d_preview())
+
+
+def _on_3d_drag(self, event):
+    if self._3d_drag is None:
+        return
+    dx = event.x - self._3d_drag[0]
+    dy = event.y - self._3d_drag[1]
+    self._3d_drag = (event.x, event.y)
+    self._3d_az = (self._3d_az + dx * 0.5) % 360.0
+    self._3d_el = max(-85.0, min(85.0, self._3d_el + dy * 0.5))
+    self._draw_3d_preview()
+
+
+def _on_3d_zoom(self, event):
+    factor = 1.1 if event.delta > 0 else 0.9
+    self._3d_zoom = max(0.2, min(10.0, self._3d_zoom * factor))
+    self._draw_3d_preview()
+
+
+def _draw_3d_preview(self):
+    import math
+    if not hasattr(self, "canvas_3d"):
+        return
+    c = self.canvas_3d
+    c.delete("all")
+    if not self.current_model or not self.current_model.walls:
+        return
+    w_px = max(200, c.winfo_width())
+    h_px = max(200, c.winfo_height())
+
+    pts3 = []
+    for w in self.current_model.walls:
+        s, e = w.centerline.start_point, w.centerline.end_point
+        pts3.extend([s, e, [s[0], s[1], s[2] + w.unconnected_height], [e[0], e[1], e[2] + w.unconnected_height]])
+    arr = np.array(pts3, dtype=float)
+    center = np.mean(arr, axis=0)
+    span = max(float(np.max(np.ptp(arr, axis=0))), 1.0)
+    scale = (min(w_px, h_px) * 0.65 / span) * self._3d_zoom
+
+    az = math.radians(self._3d_az)
+    el = math.radians(self._3d_el)
+    ca, sa = math.cos(az), math.sin(az)
+    ce, se = math.cos(el), math.sin(el)
+
+    def proj(pt):
+        x, y, z = pt[0] - center[0], pt[1] - center[1], pt[2] - center[2]
+        xr = x * ca - y * sa
+        yr = x * sa + y * ca
+        yp = yr * se + z * ce
+        return w_px * 0.5 + xr * scale, h_px * 0.5 - yp * scale
+
+    for w in self.current_model.walls:
+        s, e = w.centerline.start_point, w.centerline.end_point
+        s_top = [s[0], s[1], s[2] + w.unconnected_height]
+        e_top = [e[0], e[1], e[2] + w.unconnected_height]
+        p0, p1 = proj(s), proj(e)
+        p2, p3 = proj(e_top), proj(s_top)
+        col = "#3cd278" if w.provenance.thickness_measured else "#ffa032"
+        c.create_line(p0[0], p0[1], p1[0], p1[1], fill=col, width=2)
+        c.create_line(p3[0], p3[1], p2[0], p2[1], fill=col, width=2)
+        c.create_line(p0[0], p0[1], p3[0], p3[1], fill=col, width=1)
+        c.create_line(p1[0], p1[1], p2[0], p2[1], fill=col, width=1)
+
+
+ScanToBimStudioApp._build_3d_tab = _build_3d_tab
+ScanToBimStudioApp._on_3d_drag = _on_3d_drag
+ScanToBimStudioApp._on_3d_zoom = _on_3d_zoom
+ScanToBimStudioApp._draw_3d_preview = _draw_3d_preview
