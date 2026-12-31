@@ -64,6 +64,7 @@ def generate_quality_report(
             "p95DevMm": round(metrics["p95Deviation"] * 1000.0, 2),
             "sampleCount": sample_count,
             "confidence": wall.provenance.confidence,
+            "status": "validated" if wall.provenance.thickness_measured else "unverified",
         })
 
     # Detect duplicate walls on the same level with nearly identical centerlines
