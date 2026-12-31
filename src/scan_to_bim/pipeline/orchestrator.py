@@ -221,8 +221,19 @@ def main(argv=None):
     parser.add_argument("--voxel-size", type=float, default=0.05, help="Voxel downsample size in meters")
     parser.add_argument("--curved", action="store_true", help="Enable curved (circular arc) wall detection")
     parser.add_argument("--ifc-output", type=str, help="Optional IFC4 output path")
+    parser.add_argument(
+        "--from-stage",
+        choices=["ingest", "preprocess", "levels", "detect", "measure"],
+        default="ingest",
+        help="Resume pipeline from a cached stage",
+    )
+    parser.add_argument("--cache-dir", type=str, default="output/cache", help="Directory for stage caches")
+    parser.add_argument("--evaluate", action="store_true", help="Run face fitting & scoring on the 30-wall strip test set")
 
     args = parser.parse_args(argv)
+    if args.evaluate:
+        from scan_to_bim.pipeline.evaluate import run_evaluate
+        return run_evaluate()
     if args.curved:
         parser.error("--curved is not supported by the Phase 1 wall pipeline")
 
