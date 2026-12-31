@@ -31,6 +31,7 @@ from scan_to_bim.recognition.architectural.spaces import extract_rooms_from_wall
 from scan_to_bim.recognition.structural.columns import extract_columns
 from scan_to_bim.recognition.structural.beams import extract_beams
 from scan_to_bim.quality.reports import generate_quality_report, save_quality_report_json, QualityReport
+from scan_to_bim.geometry.validation import validate_and_correct_model
 from scan_to_bim.datasets.synthetic.generator import generate_synthetic_building
 
 
@@ -200,6 +201,9 @@ def process_point_cloud(
         beams=beams,
         direct_shapes=direct_shapes,
     )
+
+    # 10b. Geometry validation & auto-correction
+    model, _ = validate_and_correct_model(model)
 
     # 11. Quality Assurance & Accuracy Verification
     quality_report = generate_quality_report(model, cleaned)
