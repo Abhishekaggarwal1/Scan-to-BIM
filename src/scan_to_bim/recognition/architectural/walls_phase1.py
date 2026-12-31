@@ -1175,3 +1175,71 @@ def measure_wall_mixture(
     else:
         out["v_mid"] = mu1_med
     return out
+
+
+def close_corners(
+    walls: List[Wall],
+    max_dist: float = 0.45,
+    doorway_min: float = 0.65,
+    doorway_max: float = 1.40,
+) -> Tuple[List[Wall], int, int]:
+    """Closes L corners and T junctions within max_dist per storey without closing doorways or shifting openings."""
+    from scan_to_bim.geometry.intersections import line_intersection_2d
+
+    free_before = _count_free_ends(walls)
+    for i in range(len(walls)):
+        w1 = walls[i]
+        p1_s = np.array(w1.centerline.start_point[:2], dtype=float)
+        p1_e = np.array(w1.centerline.end_point[:2], dtype=float)
+        v1 = p1_e - p1_s
+        l1 = float(np.linalg.norm(v1))
+        if l1 < 1e-4:
+            continue
+        u1 = v1 / l1
+
+        for end_idx, pt in ((0, p1_s), (1, p1_e)):
+            best_pt = None
+            best_d = max_dist
+            for j in range(len(walls)):
+                if i == j:
+                    continue
+                w2 = walls[j]
+                if w1.base_level_id != w2.base_level_id:
+                    continue
+                p2_s = np.array(w2.centerline.start_point[:2], dtype=float)
+                p2_e = np.array(w2.centerline.end_point[:2], dtype=float)
+                v2 = p2_e - p2_s
+                l2 = float(np.linalg.norm(v2))
+                if l2 < 1e-4:
+                    continue
+                u2 = v2 / l2
+
+                # Do not bridge collinear doorway gaps
+                if abs(float(np.dot(u1, u2))) > 0.98:
+                    gap_d = min(float(np.linalg.norm(pt - p2_s)), float(np.linalg.norm(pt - p2_e)))
+                    if doorway_min <= gap_d <= doorway_max:
+                        continue
+
+                inter = line_intersection_2d(p1_s, p1_e, p2_s, p2_e, extend=True)
+                if inter is None:
+                    continue
+                d1 = float(np.linalg.norm(inter - pt))
+                if d1 > best_d:
+                    continue
+                t2 = float(np.dot(inter - p2_s, v2) / np.dot(v2, v2))
+                if -0.15 <= t2 <= 1.15:
+                    best_d = d1
+                    best_pt = inter
+
+            if best_pt is not None:
+                z = w1.centerline.start_point[2]
+                if end_idx == 0:
+                    delta = float(np.dot(p1_s - best_pt, u1))
+                    w1.centerline.start_point = [float(best_pt[0]), float(best_pt[1]), float(z)]
+                    for op in w1.openings:
+                        op.offset_from_start = round(max(0.0, op.offset_from_start + delta), 4)
+                else:
+                    w1.centerline.end_point = [float(best_pt[0]), float(best_pt[1]), float(z)]
+
+    free_after = _count_free_ends(walls)
+    return walls, free_before, free_after
