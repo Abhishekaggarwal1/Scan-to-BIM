@@ -21,6 +21,7 @@ from scan_to_bim.recognition.architectural.walls_phase1 import (
     refit_wall_faces_from_points,
     snap_l_and_t_junctions,
     validate_wall_face_measurements,
+    filter_open_door_leaf_stubs,
 )
 from scan_to_bim.recognition.architectural.auto_refine import auto_refine_walls
 from scan_to_bim.recognition.architectural.furniture import extract_furniture
@@ -33,10 +34,23 @@ from scan_to_bim.recognition.structural.beams import extract_beams
 from scan_to_bim.quality.reports import generate_quality_report, save_quality_report_json, QualityReport
 from scan_to_bim.geometry.validation import validate_and_correct_model
 from scan_to_bim.datasets.synthetic.generator import generate_synthetic_building
+from scan_to_bim.e57.alignment import check_file_alignment
+from scan_to_bim.e57.metadata import E57PointCloud
 
 
-def extract_phase1_walls(points: np.ndarray, levels: List[Level]) -> List[Wall]:
+def extract_phase1_walls(
+    points: np.ndarray,
+    levels: List[Level],
+    scanner_positions: Optional[np.ndarray] = None,
+    scan_ids: Optional[np.ndarray] = None,
+) -> List[Wall]:
     """Runs the Phase 1 wall chain once per storey using the phase1e settings."""
+    normal_metadata = {}
+    if scanner_positions is not None and scan_ids is not None:
+        normal_metadata = {
+            "scanner_positions": scanner_positions,
+            "scan_ids": scan_ids,
+        }
     extracted = extract_walls_phase1(
         points,
         levels,
@@ -45,6 +59,7 @@ def extract_phase1_walls(points: np.ndarray, levels: List[Level]) -> List[Wall]:
         min_wall_length=1.0,
         min_points_per_wall=40,
         gap_split_m=0.30,
+        **normal_metadata,
     )
     if not levels:
         return []
@@ -88,6 +103,7 @@ def extract_phase1_walls(points: np.ndarray, levels: List[Level]) -> List[Wall]:
             snap_junctions_after_refine=False,
         )
         walls = remove_overlapping_walls(refined.walls + refined.angled_walls, max_perp_dist=0.15)
+        walls, _ = filter_open_door_leaf_stubs(walls, story_points)
         walls, _, _ = refit_wall_faces_from_points(
             walls,
             story_points,
@@ -107,11 +123,95 @@ def extract_phase1_walls(points: np.ndarray, levels: List[Level]) -> List[Wall]:
     return all_walls
 
 
+def _downsample_tracked_points(
+    points: np.ndarray,
+    source_file_ids: np.ndarray,
+    scan_ids: np.ndarray,
+    scanner_positions: np.ndarray,
+    voxel_size: float,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    voxel_ids = np.floor(points / voxel_size).astype(np.int64)
+    grouping_keys = np.column_stack((voxel_ids, scan_ids))
+    _, first_indices, inverse = np.unique(
+        grouping_keys, axis=0, return_index=True, return_inverse=True
+    )
+    counts = np.bincount(inverse, minlength=len(first_indices))
+    sums = np.column_stack(
+        [
+            np.bincount(inverse, weights=points[:, axis], minlength=len(first_indices))
+            for axis in range(3)
+        ]
+    )
+    return (
+        sums / counts[:, None],
+        source_file_ids[first_indices],
+        scan_ids[first_indices],
+        scanner_positions[first_indices],
+    )
+
+
+def _preprocess_points(
+    points: np.ndarray,
+    voxel_size: float,
+    source_file_ids: Optional[np.ndarray] = None,
+    scan_ids: Optional[np.ndarray] = None,
+    scanner_positions: Optional[np.ndarray] = None,
+):
+    has_provenance = all(
+        value is not None
+        for value in (source_file_ids, scan_ids, scanner_positions)
+    )
+    if any(
+        value is not None
+        for value in (source_file_ids, scan_ids, scanner_positions)
+    ) and not has_provenance:
+        raise ValueError("Source file IDs, scan IDs, and scanner positions must be provided together.")
+    if has_provenance:
+        if (
+            len(source_file_ids) != len(points)
+            or len(scan_ids) != len(points)
+            or scanner_positions.shape != points.shape
+        ):
+            raise ValueError("Point provenance arrays must align with the input points.")
+        downsampled, source_file_ids, scan_ids, scanner_positions = _downsample_tracked_points(
+            points,
+            source_file_ids,
+            scan_ids,
+            scanner_positions,
+            voxel_size,
+        )
+    else:
+        downsampled = voxel_downsample(points, voxel_size=voxel_size)
+
+    cleaned, inlier_indices = remove_statistical_outliers(
+        downsampled, nb_neighbors=20, std_ratio=2.0
+    )
+    if has_provenance:
+        source_file_ids = source_file_ids[inlier_indices]
+        scan_ids = scan_ids[inlier_indices]
+        scanner_positions = scanner_positions[inlier_indices]
+    return cleaned, source_file_ids, scan_ids, scanner_positions
+
+
+def _validation_counts(walls: List[Wall]) -> dict:
+    validated = sum(wall.provenance.thickness_measured for wall in walls)
+    return {
+        "validated": int(validated),
+        "unverified": len(walls) - int(validated),
+    }
+
+
 def process_point_cloud(
     points: np.ndarray,
     source_name: str = "point_cloud.e57",
     voxel_size: float = 0.05,
     detect_curved_walls: bool = False,
+    source_file_ids: Optional[np.ndarray] = None,
+    scan_ids: Optional[np.ndarray] = None,
+    scanner_positions: Optional[np.ndarray] = None,
+    source_files: Optional[List[str]] = None,
+    interior_point_cloud: Optional[E57PointCloud] = None,
+    alignment_checks: Optional[List[dict]] = None,
 ) -> Tuple[ScanToBimModel, QualityReport]:
     """Processes a 3D point cloud and reconstructs a complete BIM model with quality verification.
     
@@ -130,18 +230,27 @@ def process_point_cloud(
     if detect_curved_walls:
         raise ValueError("Curved wall detection is not supported by the Phase 1 wall pipeline.")
 
-    # 1. Preprocessing: Voxel downsampling
-    downsampled = voxel_downsample(points, voxel_size=voxel_size)
-
-    # 2. Preprocessing: Statistical outlier noise removal
-    cleaned, _ = remove_statistical_outliers(downsampled, nb_neighbors=20, std_ratio=2.0)
+    # 1. Preprocessing: Voxel downsampling and statistical outlier removal
+    cleaned, cleaned_source_ids, cleaned_scan_ids, cleaned_scanner_positions = _preprocess_points(
+        points,
+        voxel_size,
+        source_file_ids,
+        scan_ids,
+        scanner_positions,
+    )
     total_processed = len(cleaned)
 
     # 3. Levels
     levels = detect_levels(cleaned)
 
     # 4. Architectural Walls & Openings
-    walls = extract_phase1_walls(cleaned, levels)
+    wall_metadata = {}
+    if cleaned_scan_ids is not None:
+        wall_metadata = {
+            "scanner_positions": cleaned_scanner_positions,
+            "scan_ids": cleaned_scan_ids,
+        }
+    walls = extract_phase1_walls(cleaned, levels, **wall_metadata)
     for wall in walls:
         if getattr(wall.centerline, "geometry_type", "Line") != "Line":
             continue
@@ -180,6 +289,11 @@ def process_point_cloud(
     direct_shapes = extract_furniture(cleaned, levels, walls)
 
     # 10. Assembled Model
+    source_files = source_files or [source_name]
+    source_point_counts = {}
+    if source_file_ids is not None:
+        for file_id, filename in enumerate(source_files):
+            source_point_counts[filename] = int(np.count_nonzero(source_file_ids == file_id))
     metadata = ScanMetadata(
         source_file=source_name,
         generated_at=datetime.now(timezone.utc).isoformat(),
@@ -187,6 +301,8 @@ def process_point_cloud(
         coordinate_system=CoordinateSystem(),
         total_points_original=total_original,
         total_points_processed=total_processed,
+        source_files=source_files,
+        source_point_counts=source_point_counts,
     )
 
     model = ScanToBimModel(
@@ -206,7 +322,38 @@ def process_point_cloud(
     model, _ = validate_and_correct_model(model)
 
     # 11. Quality Assurance & Accuracy Verification
-    quality_report = generate_quality_report(model, cleaned)
+    validation_counts = {"merged": _validation_counts(walls)}
+    if interior_point_cloud is not None and len(interior_point_cloud.source_files) > 1:
+        interior_mask = interior_point_cloud.source_file_ids == 0
+        interior_cleaned, _, interior_scan_ids, interior_scanner_positions = _preprocess_points(
+            interior_point_cloud.points[interior_mask],
+            voxel_size,
+            interior_point_cloud.source_file_ids[interior_mask],
+            interior_point_cloud.scan_ids[interior_mask],
+            interior_point_cloud.scanner_positions[interior_mask],
+        )
+        if len(interior_cleaned):
+            interior_levels = detect_levels(interior_cleaned)
+            interior_walls = extract_phase1_walls(
+                interior_cleaned,
+                interior_levels,
+                scanner_positions=interior_scanner_positions,
+                scan_ids=interior_scan_ids,
+            )
+        else:
+            interior_walls = []
+        validation_counts["interior_only"] = _validation_counts(interior_walls)
+    else:
+        validation_counts["interior_only"] = validation_counts["merged"].copy()
+
+    quality_report = generate_quality_report(
+        model,
+        cleaned,
+        wall_validation_counts=validation_counts,
+        alignment_checks=alignment_checks,
+        point_source_ids=cleaned_source_ids,
+        source_files=source_files,
+    )
 
     return model, quality_report
 
@@ -230,11 +377,23 @@ def load_binary_points(filepath: str | Path) -> np.ndarray:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Automated Scan-to-BIM Pipeline")
-    parser.add_argument("--input", "-i", type=str, help="Path to input E57 point cloud")
+    parser.add_argument(
+        "--input",
+        "-i",
+        type=str,
+        nargs="+",
+        help="Input point cloud path(s); for multiple E57s, the first file is interior",
+    )
     parser.add_argument("--output", "-o", type=str, default="output/ScanToBimModel.json", help="Output JSON path")
     parser.add_argument("--report", "-r", type=str, default="output/QualityReport.json", help="Output Quality Report path")
     parser.add_argument("--synthetic", action="store_true", help="Generate and run on synthetic building scan")
     parser.add_argument("--voxel-size", type=float, default=0.05, help="Voxel downsample size in meters")
+    parser.add_argument(
+        "--max-alignment-offset-mm",
+        type=float,
+        default=10.0,
+        help="Stop if same-facing overlapping E57 surfaces differ by more than this (default: 10 mm)",
+    )
     parser.add_argument("--curved", action="store_true", help="Enable curved (circular arc) wall detection")
     parser.add_argument("--ifc-output", type=str, help="Optional IFC4 output path")
     parser.add_argument("--csv-output", type=str, help="Optional quantity schedule CSV output path")
@@ -252,6 +411,8 @@ def main(argv=None):
     if args.evaluate:
         from scan_to_bim.pipeline.evaluate import run_evaluate
         return run_evaluate()
+    if not np.isfinite(args.max_alignment_offset_mm) or args.max_alignment_offset_mm <= 0.0:
+        parser.error("--max-alignment-offset-mm must be a finite value greater than zero")
     if args.curved:
         parser.error("--curved is not supported by the Phase 1 wall pipeline")
 
@@ -259,22 +420,64 @@ def main(argv=None):
         print("[INFO] Generating calibrated synthetic building point cloud...")
         points, gt = generate_synthetic_building()
         source_name = "synthetic_building_scan.e57"
+        source_files = [source_name]
+        source_metadata = {}
+        interior_point_cloud = None
+        alignment_checks = []
     elif args.input:
-        in_path = Path(args.input)
-        if not in_path.exists():
-            print(f"[ERROR] Input file does not exist: {in_path}", file=sys.stderr)
+        input_paths = [Path(path) for path in args.input]
+        missing_paths = [path for path in input_paths if not path.exists()]
+        if missing_paths:
+            print(f"[ERROR] Input file does not exist: {missing_paths[0]}", file=sys.stderr)
             return 1
-        source_name = in_path.name
-        if in_path.suffix.lower() == ".e57":
-            from scan_to_bim.e57.reader import E57Reader
-            reader = E57Reader(in_path)
-            points = reader.read_all_scans()
-        elif in_path.suffix.lower() == ".npy":
-            points = np.load(in_path)
-        elif in_path.suffix.lower() == ".s2bpts":
-            points = load_binary_points(in_path)
+        source_name = "; ".join(path.name for path in input_paths)
+        source_files = [str(path) for path in input_paths]
+        source_metadata = {}
+        interior_point_cloud = None
+        alignment_checks = []
+        if all(path.suffix.lower() == ".e57" for path in input_paths):
+            from scan_to_bim.e57.alignment import AlignmentError
+            from scan_to_bim.e57.reader import read_e57_files
+
+            try:
+                point_cloud = read_e57_files(input_paths)
+                alignment_checks = check_file_alignment(
+                    point_cloud,
+                    max_offset_mm=args.max_alignment_offset_mm,
+                )
+            except AlignmentError as ex:
+                print(f"[ERROR] {ex}", file=sys.stderr)
+                return 2
+            points = point_cloud.points
+            source_files = point_cloud.source_files
+            interior_point_cloud = point_cloud
+            source_metadata = {
+                "source_file_ids": point_cloud.source_file_ids,
+                "scan_ids": point_cloud.scan_ids,
+                "scanner_positions": point_cloud.scanner_positions,
+                "source_files": source_files,
+            }
+            for result in alignment_checks:
+                if result["offsetMm"] is None:
+                    print(
+                        f"[ALIGNMENT] {Path(result['referenceFile']).name} <-> "
+                        f"{Path(result['candidateFile']).name}: unverified (no same-facing overlap)"
+                    )
+                else:
+                    print(
+                        f"[ALIGNMENT] {Path(result['referenceFile']).name} <-> "
+                        f"{Path(result['candidateFile']).name}: "
+                        f"{result['offsetMm']:.3f} mm ({result['overlapPointCount']:,} points)"
+                    )
+        elif len(input_paths) > 1:
+            print("[ERROR] Multiple inputs are supported only when every input is an E57 file.", file=sys.stderr)
+            return 1
+        elif input_paths[0].suffix.lower() == ".npy":
+            points = np.load(input_paths[0])
+        elif input_paths[0].suffix.lower() == ".s2bpts":
+            points = load_binary_points(input_paths[0])
         else:
-            print(f"[ERROR] Unsupported file extension: {in_path.suffix}", file=sys.stderr)
+            print(f"[ERROR] Unsupported file extension: {input_paths[0].suffix}", file=sys.stderr)
             return 1
     else:
         print("[ERROR] Please provide --input or --synthetic", file=sys.stderr)
@@ -287,6 +490,9 @@ def main(argv=None):
         source_name=source_name,
         voxel_size=args.voxel_size,
         detect_curved_walls=args.curved,
+        interior_point_cloud=interior_point_cloud,
+        alignment_checks=alignment_checks,
+        **source_metadata,
     )
 
     out_file = export_model_to_json(model, args.output)
@@ -321,6 +527,12 @@ def main(argv=None):
     print(f"          - Grade:               {quality.overall_quality_grade}")
     print(f"          - Mean Wall RMSE:      {quality.mean_wall_rmse_mm:.2f} mm")
     print(f"          - P95 Wall RMSE:       {quality.p95_wall_rmse_mm:.2f} mm")
+    for scope, counts in quality.wall_validation_counts.items():
+        scope_label = "interior only" if scope == "interior_only" else "merged"
+        print(
+            f"          - {scope_label} walls:  {counts['validated']} validated, "
+            f"{counts['unverified']} unverified"
+        )
     return 0
 
 

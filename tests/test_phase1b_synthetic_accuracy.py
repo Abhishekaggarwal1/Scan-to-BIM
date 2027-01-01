@@ -238,3 +238,33 @@ def test_refit_resnaps_junctions_without_shifting_fitted_faces():
         new_end = np.asarray(wall.centerline.end_point[:2])
         assert abs(float(np.dot(new_start - start, normal))) <= 0.01
         assert abs(float(np.dot(new_end - end, normal))) <= 0.01
+
+
+def test_open_door_leaf_stub_is_filtered_out():
+    from scan_to_bim.recognition.architectural.walls_phase1 import filter_open_door_leaf_stubs
+
+    rng = np.random.default_rng(42)
+    # Main wall along Y=0, X=[0, 6], full height 3.0m
+    main_wall = Wall(
+        id="w-main", category="ArchitecturalWall", base_level_id="lvl-01",
+        unconnected_height=3.0, thickness=0.20,
+        centerline=Centerline(start_point=[0.0, 0.0, 0.0], end_point=[6.0, 0.0, 0.0]),
+        provenance=WallProvenance(thickness_measured=True, confidence=0.95),
+    )
+    # Open door leaf stub: 0.95m long, single-face, height 2.05m
+    door_leaf = Wall(
+        id="w-door-leaf", category="ArchitecturalWall", base_level_id="lvl-01",
+        unconnected_height=3.0, thickness=0.20,
+        centerline=Centerline(start_point=[2.0, 0.0, 0.0], end_point=[2.0, 0.95, 0.0]),
+        provenance=WallProvenance(thickness_measured=False, confidence=0.70),
+    )
+    pts_leaf = np.column_stack([
+        rng.normal(2.0, 0.01, 100),
+        rng.uniform(0.05, 0.90, 100),
+        rng.uniform(0.05, 2.05, 100),
+    ])
+    kept, removed = filter_open_door_leaf_stubs([main_wall, door_leaf], pts_leaf)
+    assert len(kept) == 1
+    assert kept[0].id == "w-main"
+    assert len(removed) == 1
+    assert removed[0].id == "w-door-leaf"

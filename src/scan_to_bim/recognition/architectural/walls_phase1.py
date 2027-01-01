@@ -12,6 +12,7 @@ from PIL import Image
 from scipy.signal import find_peaks
 
 from scan_to_bim.bim.models import Level, Wall, Centerline, WallProvenance, Opening
+from scan_to_bim.e57.coordinates import orient_normals_towards_positions
 
 
 @dataclass
@@ -37,8 +38,16 @@ def extract_walls_phase1(
     min_points_per_wall: int = 40,
     gap_split_m: float = 0.30,
     mask_output_path: Optional[str | Path] = None,
+    scanner_positions: Optional[np.ndarray] = None,
+    scan_ids: Optional[np.ndarray] = None,
 ) -> Phase1Result:
     """Extracts walls from each storey using normal-filtered height coverage and gap splitting."""
+    if (scanner_positions is None) != (scan_ids is None):
+        raise ValueError("Scanner positions and scan IDs must be provided together.")
+    if scanner_positions is not None and (
+        scanner_positions.shape != points.shape or scan_ids.shape != (len(points),)
+    ):
+        raise ValueError("Scanner positions and scan IDs must align with the input points.")
     if len(points) < min_points_per_wall or not levels:
         return Phase1Result([], [], [], 0, 0, 0)
 
@@ -69,6 +78,8 @@ def extract_walls_phase1(
             min_points_per_wall=min_points_per_wall,
             gap_split_m=gap_split_m,
             mask_output_path=story_mask_path,
+            scanner_positions=scanner_positions,
+            scan_ids=scan_ids,
         )
         for wall in result.walls:
             wall.id = f"wall-{wall_counter:03d}"
@@ -105,6 +116,8 @@ def _extract_walls_phase1_single_storey(
     min_points_per_wall: int,
     gap_split_m: float,
     mask_output_path: Optional[str | Path],
+    scanner_positions: Optional[np.ndarray] = None,
+    scan_ids: Optional[np.ndarray] = None,
 ) -> Phase1Result:
     """Extracts walls from one storey."""
     if len(points) < min_points_per_wall:
@@ -116,16 +129,39 @@ def _extract_walls_phase1_single_storey(
 
     z_mask = (points[:, 2] >= base_z + 0.15) & (points[:, 2] <= top_z - 0.15)
     pts = points[z_mask]
+    story_scanner_positions = (
+        scanner_positions[z_mask] if scanner_positions is not None else None
+    )
+    story_scan_ids = scan_ids[z_mask] if scan_ids is not None else None
     if len(pts) < min_points_per_wall:
         return Phase1Result([], [], [], 0, 0, 0)
 
     # 1. Estimate normals and keep vertical surfaces
     import open3d as o3d
-    pcd = o3d.geometry.PointCloud()
-    pcd.points = o3d.utility.Vector3dVector(pts)
-    pcd.estimate_normals(search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.20, max_nn=20))
-    normals = np.asarray(pcd.normals)
-    vert_mask = np.abs(normals[:, 2]) <= 0.35
+    normals = np.zeros_like(pts)
+    if story_scanner_positions is not None and story_scan_ids is not None:
+        for scan_id in np.unique(story_scan_ids):
+            scan_mask = story_scan_ids == scan_id
+            scan_points = pts[scan_mask]
+            if len(scan_points) < 3:
+                continue
+            pcd = o3d.geometry.PointCloud()
+            pcd.points = o3d.utility.Vector3dVector(scan_points)
+            pcd.estimate_normals(
+                search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.20, max_nn=20)
+            )
+            scan_normals = orient_normals_towards_positions(
+                scan_points,
+                np.asarray(pcd.normals),
+                story_scanner_positions[scan_mask],
+            )
+            normals[scan_mask] = scan_normals
+    else:
+        pcd = o3d.geometry.PointCloud()
+        pcd.points = o3d.utility.Vector3dVector(pts)
+        pcd.estimate_normals(search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.20, max_nn=20))
+        normals = np.asarray(pcd.normals)
+    vert_mask = (np.abs(normals[:, 2]) <= 0.35) & (np.linalg.norm(normals, axis=1) > 0.5)
     pts = pts[vert_mask]
     normals = normals[vert_mask]
     if len(pts) < min_points_per_wall:
@@ -1243,3 +1279,66 @@ def close_corners(
 
     free_after = _count_free_ends(walls)
     return walls, free_before, free_after
+
+
+def filter_open_door_leaf_stubs(
+    walls: List[Wall],
+    points: np.ndarray,
+    max_door_width: float = 1.35,
+    max_door_height: float = 2.25,
+) -> Tuple[List[Wall], List[Wall]]:
+    """Removes single-face stubs that match a swung-open door leaf (0.65-1.35m long, z_top <= 2.25m, attached to a wall)."""
+    kept: List[Wall] = []
+    removed: List[Wall] = []
+
+    for i, w in enumerate(walls):
+        if w.provenance.thickness_measured:
+            kept.append(w)
+            continue
+        p0 = np.array(w.centerline.start_point[:2], dtype=float)
+        p1 = np.array(w.centerline.end_point[:2], dtype=float)
+        v = p1 - p0
+        length = float(np.linalg.norm(v))
+        if not (0.65 <= length <= max_door_width):
+            kept.append(w)
+            continue
+
+        # Check if attached to another longer wall at either end
+        attached = False
+        for j, ow in enumerate(walls):
+            if i == j:
+                continue
+            q0 = np.array(ow.centerline.start_point[:2], dtype=float)
+            q1 = np.array(ow.centerline.end_point[:2], dtype=float)
+            qv = q1 - q0
+            ql_sq = float(np.dot(qv, qv))
+            if ql_sq < 2.25:  # >= 1.5m
+                continue
+            for pt in (p0, p1):
+                t = max(0.0, min(1.0, float(np.dot(pt - q0, qv) / ql_sq)))
+                if float(np.linalg.norm(pt - (q0 + t * qv))) <= 0.35:
+                    attached = True
+                    break
+            if attached:
+                break
+
+        if not attached:
+            kept.append(w)
+            continue
+
+        # Check actual point-cloud height on this stub
+        u = v / length
+        n = np.array([-u[1], u[0]])
+        rel = points[:, :2] - p0
+        up = rel @ u
+        vp = np.abs(rel @ n)
+        m = (up >= 0.05) & (up <= length - 0.05) & (vp <= 0.20)
+        if int(np.sum(m)) >= 10:
+            z_top = float(np.percentile(points[m, 2], 95)) - w.centerline.start_point[2]
+            if z_top <= max_door_height:
+                removed.append(w)
+                continue
+
+        kept.append(w)
+
+    return kept, removed
