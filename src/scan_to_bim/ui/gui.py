@@ -87,11 +87,11 @@ class ScanToBimStudioApp:
         frame = ttk.LabelFrame(self.root, text=" Scan-to-BIM Ingestion & Pipeline Configuration ", padding=10)
         frame.pack(fill=tk.X, padx=12, pady=6)
 
-        # Row 0: Input file selector
-        ttk.Label(frame, text="Input Point Cloud:").grid(row=0, column=0, sticky=tk.W, pady=3)
+        # Row 0: Interior Input file selector
+        ttk.Label(frame, text="Interior E57(s):").grid(row=0, column=0, sticky=tk.W, pady=3)
         self.entry_input = ttk.Entry(frame, width=55)
         self.entry_input.grid(row=0, column=1, sticky=tk.W + tk.E, padx=5, pady=3)
-        self.btn_browse = ttk.Button(frame, text="Browse E57...", command=self._browse_input_file)
+        self.btn_browse = ttk.Button(frame, text="Browse Interior...", command=self._browse_input_file)
         self.btn_browse.grid(row=0, column=2, padx=4, pady=3)
 
         self.var_synthetic = tk.BooleanVar(value=True)
@@ -100,14 +100,28 @@ class ScanToBimStudioApp:
         )
         self.chk_synthetic.grid(row=0, column=3, sticky=tk.W, padx=10, pady=3)
 
-        # Row 1: Pipeline Parameters
+        # Row 1: Optional Exterior E57 (Validation Only)
+        ttk.Label(frame, text="Exterior E57 (Validation Only):").grid(row=1, column=0, sticky=tk.W, pady=3)
+        self.entry_exterior = ttk.Entry(frame, width=55)
+        self.entry_exterior.grid(row=1, column=1, sticky=tk.W + tk.E, padx=5, pady=3)
+        self.btn_browse_ext = ttk.Button(frame, text="Browse Exterior...", command=self._browse_exterior_file)
+        self.btn_browse_ext.grid(row=1, column=2, padx=4, pady=3)
+
+        # Row 2: Pipeline Parameters
         params_frame = ttk.Frame(frame)
-        params_frame.grid(row=1, column=0, columnspan=4, sticky=tk.W + tk.E, pady=4)
+        params_frame.grid(row=2, column=0, columnspan=4, sticky=tk.W + tk.E, pady=4)
 
         ttk.Label(params_frame, text="Voxel Resolution (m):").pack(side=tk.LEFT, padx=(0, 4))
         self.spin_voxel = ttk.Spinbox(params_frame, from_=0.02, to=0.20, increment=0.01, width=6)
         self.spin_voxel.set("0.05")
         self.spin_voxel.pack(side=tk.LEFT, padx=(0, 15))
+
+        ttk.Label(params_frame, text="Max overlap offset (mm):").pack(side=tk.LEFT, padx=(0, 4))
+        self.spin_alignment_offset = ttk.Spinbox(
+            params_frame, from_=1.0, to=100.0, increment=1.0, width=6
+        )
+        self.spin_alignment_offset.set("10")
+        self.spin_alignment_offset.pack(side=tk.LEFT, padx=(0, 15))
 
         self.var_curved = tk.BooleanVar(value=False)
         self.chk_curved = ttk.Checkbutton(params_frame, text="Detect Curved (Circular Arc) Walls", variable=self.var_curved)
@@ -124,9 +138,9 @@ class ScanToBimStudioApp:
         self.entry_output_dir.insert(0, str(Path("output").resolve()))
         self.entry_output_dir.pack(side=tk.LEFT, padx=(0, 4))
 
-        # Row 2: Action Buttons
+        # Row 3: Action Buttons
         btn_frame = ttk.Frame(frame)
-        btn_frame.grid(row=2, column=0, columnspan=4, sticky=tk.W + tk.E, pady=8)
+        btn_frame.grid(row=3, column=0, columnspan=4, sticky=tk.W + tk.E, pady=8)
 
         self.btn_run = tk.Button(
             btn_frame,
@@ -308,15 +322,24 @@ class ScanToBimStudioApp:
             self.btn_browse.config(state=tk.NORMAL)
 
     def _browse_input_file(self):
-        path = filedialog.askopenfilename(
-            title="Select 3D Point Cloud File",
+        paths = filedialog.askopenfilenames(
+            title="Select Point Cloud File(s); first E57 is the interior reference",
             filetypes=[("E57 Point Cloud", "*.e57"), ("NumPy Point Cloud", "*.npy"), ("All Files", "*.*")]
         )
-        if path:
+        if paths:
             self.var_synthetic.set(False)
             self._toggle_synthetic()
             self.entry_input.delete(0, tk.END)
-            self.entry_input.insert(0, path)
+            self.entry_input.insert(0, ";".join(paths))
+
+    def _browse_exterior_file(self):
+        path = filedialog.askopenfilename(
+            title="Select Exterior E57 (Validation Only)",
+            filetypes=[("E57 Point Cloud", "*.e57"), ("NumPy Point Cloud", "*.npy"), ("All Files", "*.*")],
+        )
+        if path:
+            self.entry_exterior.delete(0, tk.END)
+            self.entry_exterior.insert(0, path)
 
     def _open_output_dir(self):
         out_dir = Path(self.entry_output_dir.get())
@@ -384,9 +407,11 @@ class ScanToBimStudioApp:
         out_dir.mkdir(parents=True, exist_ok=True)
 
         is_synth = self.var_synthetic.get()
-        input_path = self.entry_input.get().strip()
+        input_paths = [path.strip() for path in self.entry_input.get().split(";") if path.strip()]
 
-        if not is_synth and (not input_path or not Path(input_path).exists()):
+        if not is_synth and (
+            not input_paths or any(not Path(path).exists() for path in input_paths)
+        ):
             messagebox.showerror("Error", "Please select a valid input point cloud file or enable synthetic benchmark.")
             return
 
@@ -394,6 +419,10 @@ class ScanToBimStudioApp:
             voxel_size = float(self.spin_voxel.get())
         except ValueError:
             voxel_size = 0.05
+        try:
+            max_alignment_offset_mm = float(self.spin_alignment_offset.get())
+        except ValueError:
+            max_alignment_offset_mm = 10.0
 
         detect_curved = self.var_curved.get()
         export_ifc = self.var_export_ifc.get()
@@ -407,7 +436,15 @@ class ScanToBimStudioApp:
         # Run pipeline in a background thread
         thread = threading.Thread(
             target=self._worker_pipeline,
-            args=(is_synth, input_path, out_dir, voxel_size, detect_curved, export_ifc),
+            args=(
+                is_synth,
+                input_paths,
+                out_dir,
+                voxel_size,
+                max_alignment_offset_mm,
+                detect_curved,
+                export_ifc,
+            ),
             daemon=True,
         )
         thread.start()
@@ -430,9 +467,10 @@ class ScanToBimStudioApp:
     def _worker_pipeline(
         self,
         is_synthetic: bool,
-        input_file: str,
+        input_files: List[str],
         output_dir: Path,
         voxel_size: float,
+        max_alignment_offset_mm: float,
         detect_curved: bool,
         export_ifc: bool,
     ):
@@ -445,19 +483,52 @@ class ScanToBimStudioApp:
                 self.log_queue.put(("[INFO] Generating calibrated synthetic building point cloud...", "INFO"))
                 points, _ = generate_synthetic_building()
                 source_name = "synthetic_building_scan.e57"
+                point_source_metadata = {}
+                interior_point_cloud = None
+                alignment_checks = []
             else:
-                p = Path(input_file)
-                source_name = p.name
-                if p.suffix.lower() == ".e57":
-                    from scan_to_bim.e57.reader import E57Reader
-                    reader = E57Reader(p)
-                    info = reader.get_info()
-                    self.log_queue.put((f"[INFO] E57 Scans count: {info.scan_count} | Total Points: {info.total_points:,}", "INFO"))
-                    points = reader.read_all_scans()
-                elif p.suffix.lower() == ".npy":
-                    points = np.load(p)
+                paths = [Path(filename) for filename in input_files]
+                source_name = "; ".join(path.name for path in paths)
+                point_source_metadata = {}
+                interior_point_cloud = None
+                alignment_checks = []
+                if all(path.suffix.lower() == ".e57" for path in paths):
+                    from scan_to_bim.e57.alignment import check_file_alignment
+                    from scan_to_bim.e57.reader import read_e57_files
+
+                    point_cloud = read_e57_files(paths)
+                    alignment_checks = check_file_alignment(
+                        point_cloud,
+                        max_offset_mm=max_alignment_offset_mm,
+                    )
+                    points = point_cloud.points
+                    interior_point_cloud = point_cloud
+                    point_source_metadata = {
+                        "source_file_ids": point_cloud.source_file_ids,
+                        "scan_ids": point_cloud.scan_ids,
+                        "scanner_positions": point_cloud.scanner_positions,
+                        "source_files": point_cloud.source_files,
+                    }
+                    for result in alignment_checks:
+                        if result["offsetMm"] is None:
+                            self.log_queue.put((
+                                f"[QUALITY] Overlap unverified: {Path(result['referenceFile']).name} "
+                                f"and {Path(result['candidateFile']).name} have no same-facing overlap.",
+                                "QUALITY",
+                            ))
+                        else:
+                            self.log_queue.put((
+                                f"[QUALITY] Overlap offset: {Path(result['referenceFile']).name} "
+                                f"and {Path(result['candidateFile']).name}: "
+                                f"{result['offsetMm']:.3f} mm",
+                                "QUALITY",
+                            ))
+                elif len(paths) > 1:
+                    raise ValueError("Multiple inputs are supported only when every input is an E57 file.")
+                elif paths[0].suffix.lower() == ".npy":
+                    points = np.load(paths[0])
                 else:
-                    raise ValueError(f"Unsupported point cloud format: {p.suffix}")
+                    raise ValueError(f"Unsupported point cloud format: {paths[0].suffix}")
 
             n_pts = len(points)
             self.log_queue.put((f"[INFO] Successfully ingested {n_pts:,} points from {source_name}", "INFO"))
@@ -476,6 +547,9 @@ class ScanToBimStudioApp:
                 source_name=source_name,
                 voxel_size=voxel_size,
                 detect_curved_walls=detect_curved,
+                interior_point_cloud=interior_point_cloud,
+                alignment_checks=alignment_checks,
+                **point_source_metadata,
             )
 
             t_elapsed = time.perf_counter() - self.start_time
@@ -510,6 +584,24 @@ class ScanToBimStudioApp:
             self.log_queue.put((f"[SUCCESS] Exported 2D DXF floorplan -> {dxf_path}", "SUCCESS"))
             self.log_queue.put((f"[QUALITY] Overall Grade: {quality.overall_quality_grade}", "QUALITY"))
             self.log_queue.put((f"[QUALITY] Mean Wall RMSE: {quality.mean_wall_rmse_mm:.2f} mm | P95: {quality.p95_wall_rmse_mm:.2f} mm", "QUALITY"))
+
+            ext_raw = self.entry_exterior.get().strip()
+            if not is_synthetic and ext_raw:
+                ext_p = Path(ext_raw)
+                if ext_p.exists():
+                    self.log_queue.put((f"[INFO] Validating against Exterior E57: {ext_p.name}...", "INFO"))
+                    from scan_to_bim.e57.reader import E57Reader
+                    ext_pts = E57Reader(ext_p).read_all_scans() if ext_p.suffix.lower() == ".e57" else np.load(ext_p)
+                    ext_rep = generate_quality_report(model, ext_pts)
+                    save_quality_report_json(ext_rep, output_dir / "ExteriorQualityReport.json")
+                    self.log_queue.put((f"[EXTERIOR VALIDATION] Grade: {ext_rep.overall_quality_grade} | Mean Wall RMSE: {ext_rep.mean_wall_rmse_mm:.2f} mm", "QUALITY"))
+            for scope, counts in quality.wall_validation_counts.items():
+                scope_label = "interior only" if scope == "interior_only" else "merged"
+                self.log_queue.put((
+                    f"[QUALITY] {scope_label} walls: {counts['validated']} validated, "
+                    f"{counts['unverified']} unverified",
+                    "QUALITY",
+                ))
             self.log_queue.put((f"[PERF] Throughput: {throughput:,.0f} points/second | Total Time: {t_elapsed:.2f}s", "INFO"))
 
             # Update UI on main thread
