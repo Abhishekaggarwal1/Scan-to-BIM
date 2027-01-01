@@ -347,6 +347,39 @@ def _validate_beams(
                 issues.append(ValidationIssue([bm.id], f"unsupported_beam_end_{end_idx}", 1.0, "flagged"))
 
 
+STANDARD_WALL_THICKNESSES_M = (0.10, 0.12, 0.15, 0.20, 0.24, 0.25, 0.30, 0.36, 0.40)
+
+
+def round_wall_thickness(thickness_m: float, snap_tol_m: float = 0.010) -> float:
+    """Rounds wall thickness to nearest standard architectural thickness within snap_tol_m, else nearest 10mm."""
+    for std_t in STANDARD_WALL_THICKNESSES_M:
+        if abs(thickness_m - std_t) <= snap_tol_m:
+            return std_t
+    return round(thickness_m, 2)
+
+
+def verify_corners_against_points(
+    walls: List[Wall],
+    points: np.ndarray,
+    search_radius_m: float = 0.30,
+) -> List[ValidationIssue]:
+    """Checks whether wall corner/junction endpoints have supporting scan points nearby."""
+    issues: List[ValidationIssue] = []
+    if len(points) == 0:
+        return issues
+    pts_xy = points[:, :2]
+    for w in walls:
+        for end_name, pt in (("start", w.centerline.start_point), ("end", w.centerline.end_point)):
+            z_ok = (points[:, 2] >= pt[2] + 0.15) & (points[:, 2] <= pt[2] + w.unconnected_height - 0.15)
+            sub_xy = pts_xy[z_ok]
+            if len(sub_xy) == 0:
+                continue
+            d_min = float(np.min(np.linalg.norm(sub_xy - np.array(pt[:2]), axis=1)))
+            if d_min > search_radius_m:
+                issues.append(ValidationIssue([w.id], f"unsupported_corner_{end_name}", round(d_min, 4), "flagged"))
+    return issues
+
+
 def validate_and_correct_model(
     model: ScanToBimModel,
     config: Optional[ValidationConfig] = None,
@@ -375,5 +408,13 @@ def validate_and_correct_model(
 
     _validate_openings(out_model.walls, orig_opening_world, cfg, issues)
     _validate_beams(out_model.beams, out_model.walls, out_model.columns, cfg, issues)
+
+    if not cfg.dry_run:
+        for w in out_model.walls:
+            old_t = w.thickness
+            new_t = round_wall_thickness(old_t)
+            if abs(new_t - old_t) > 1e-4:
+                w.thickness = new_t
+                issues.append(ValidationIssue([w.id], "thickness_rounded", round(abs(new_t - old_t), 4), "fixed", old_t, new_t))
 
     return out_model, issues

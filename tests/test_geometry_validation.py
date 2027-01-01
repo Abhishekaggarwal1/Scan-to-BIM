@@ -91,3 +91,19 @@ def test_unsupported_beam_flagged_and_dry_run_and_idempotent():
     out2, _ = validate_and_correct_model(out1)
     assert abs(out1.walls[1].centerline.start_point[0] - out2.walls[1].centerline.start_point[0]) < 1e-6
     assert any(i.issue_type.startswith("unsupported_beam") and i.action == "flagged" for i in issues1)
+
+
+def test_thickness_rounding_and_corner_point_verification():
+    import numpy as np
+    from scan_to_bim.geometry.validation import round_wall_thickness, verify_corners_against_points
+
+    assert round_wall_thickness(0.192) == 0.20
+    assert round_wall_thickness(0.244) == 0.24
+    assert round_wall_thickness(0.173) == 0.17
+
+    w = _wall("w1", 0.0, 0.0, 5.0, 0.0)
+    # Points only near start (0,0), none near end (5,0)
+    pts = np.array([[0.05, 0.0, 1.0], [0.10, 0.05, 1.5], [0.0, -0.05, 2.0]])
+    issues = verify_corners_against_points([w], pts, search_radius_m=0.30)
+    assert len(issues) == 1
+    assert issues[0].issue_type == "unsupported_corner_end"
