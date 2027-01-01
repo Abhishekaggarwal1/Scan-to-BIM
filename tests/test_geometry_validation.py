@@ -107,3 +107,11 @@ def test_thickness_rounding_and_corner_point_verification():
     issues = verify_corners_against_points([w], pts, search_radius_m=0.30)
     assert len(issues) == 1
     assert issues[0].issue_type == "unsupported_corner_end"
+
+
+def test_overlapping_parallel_walls_within_body_thickness_removed():
+    w1 = _wall("w1", 0.0, 0.0, 6.0, 0.0, t=0.20)
+    w2 = _wall("w2", 0.5, 0.22, 5.5, 0.22, t=0.20)  # 0.22m apart -> bodies touch/overlap
+    out, issues = validate_and_correct_model(_model(walls=[w1, w2]))
+    assert len(out.walls) == 1
+    assert any(i.issue_type == "overlapping_wall_removed" and i.action == "fixed" for i in issues)

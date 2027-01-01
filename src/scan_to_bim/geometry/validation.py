@@ -399,6 +399,41 @@ def validate_and_correct_model(
         for op in w.openings:
             orig_opening_world[(w.id, op.id)] = p0 + op.offset_from_start * u
 
+    # 0. Remove parallel walls whose bodies overlap (within sum of half-thicknesses + 50mm)
+    if not cfg.dry_run and len(out_model.walls) > 1:
+        ordered = sorted(
+            out_model.walls,
+            key=lambda w: (w.provenance.thickness_measured, w.provenance.confidence),
+            reverse=True,
+        )
+        deduped: List[Wall] = []
+        for w in ordered:
+            p1_s, p1_e, u1, l1 = _wall_vec(w)
+            if l1 < 1e-4:
+                continue
+            n1 = np.array([-u1[1], u1[0]])
+            is_dup = False
+            for kw in deduped:
+                if kw.base_level_id != w.base_level_id:
+                    continue
+                p2_s, p2_e, u2, l2 = _wall_vec(kw)
+                if l2 < 1e-4 or abs(float(np.dot(u1, u2))) < 0.98:
+                    continue
+                perp = abs(float(np.dot(p2_s - p1_s, n1)))
+                max_p = 0.5 * (w.thickness + kw.thickness) + 0.05
+                if perp > max_p:
+                    continue
+                ua = float(np.dot(p2_s - p1_s, u1))
+                ub = float(np.dot(p2_e - p1_s, u1))
+                ov = min(l1, max(ua, ub)) - max(0.0, min(ua, ub))
+                if ov >= 0.4 * min(l1, l2):
+                    is_dup = True
+                    issues.append(ValidationIssue([kw.id, w.id], "overlapping_wall_removed", round(perp, 4), "fixed"))
+                    break
+            if not is_dup:
+                deduped.append(w)
+        out_model.walls = deduped
+
     for _ in range(cfg.max_passes):
         c1 = _validate_columns(out_model.columns, out_model.walls, orig_walls, cfg, issues)
         c2 = _validate_straight_walls(out_model.walls, orig_walls, cfg, issues)
